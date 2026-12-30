@@ -1,12 +1,17 @@
 #include "forge/forge_c.h"
 #include "forge/adblock_scraper.hpp"
 #include "forge/hippocampus.hpp"
+#include "forge/llama_runtime.hpp"
 #include "forge/plugins.hpp"
 #include "forge/voice_engine.hpp"
 
 #include <jni.h>
 #include <sys/mman.h>
 #include <unistd.h>
+
+#if defined(FORGE_HAS_XXHASH)
+#include <xxhash.h>
+#endif
 
 #if defined(FORGE_HAS_CRAFT_BRIDGE)
 extern "C" {
@@ -76,17 +81,23 @@ void CordisRuntime::stop_all_lifo() noexcept {
 
 namespace {
 forge::KokoroVoiceEngine g_voice_engine;
+forge::LlamaRuntime g_llama_runtime;
 }
 
 extern "C" int forge_runtime_init(const char* /*files_dir*/, const char* /*cache_dir*/) {
     return 0;
 }
 
-extern "C" void forge_runtime_shutdown(void) {}
+extern "C" void forge_runtime_shutdown(void) {
+    g_llama_runtime.unload_model();
+}
 
 extern "C" int forge_ingest_fd(int fd, uint64_t byte_len, ForgeBinaryProbe* out_probe) {
     if (fd < 0 || out_probe == nullptr) {
         return -1;
+    }
+    if (byte_len == 0u) {
+        return -4;
     }
     int dup_fd = dup(fd);
     if (dup_fd < 0) {
@@ -108,6 +119,12 @@ extern "C" int forge_ingest_fd(int fd, uint64_t byte_len, ForgeBinaryProbe* out_
     out_probe->byte_length = byte_len;
     out_probe->xxh3_low = 0u;
     out_probe->xxh3_high = 0u;
+
+#if defined(FORGE_HAS_XXHASH)
+    XXH128_hash_t h = XXH3_128bits(handle.data(), handle.size());
+    out_probe->xxh3_low = h.low64;
+    out_probe->xxh3_high = h.high64;
+#endif
 
 #if defined(FORGE_HAS_CRAFT_BRIDGE)
     CraftProbeResult craft{};
@@ -144,9 +161,51 @@ extern "C" int forge_voice_select(const char* voice_id) {
     return g_voice_engine.select_voice(std::string_view(voice_id));
 }
 
+extern "C" int forge_llama_load_model(const char* model_path, int n_ctx, int n_threads, int n_gpu_layers) {
+    return g_llama_runtime.load_model(model_path, n_ctx, n_threads, n_gpu_layers);
+}
+
+extern "C" void forge_llama_unload_model(void) {
+    g_llama_runtime.unload_model();
+}
+
+extern "C" const char* forge_llama_status(void) {
+    return g_llama_runtime.status_text().data();
+}
+
+extern "C" int forge_llama_generate(const char* prompt_utf8,
+                                    const char* grammar_gbnf,
+                                    int max_tokens,
+                                    char* out_buf,
+                                    size_t out_cap) {
+    return g_llama_runtime.generate(prompt_utf8, grammar_gbnf, max_tokens, out_buf, out_cap);
+}
+
+// --- JNI Exports ---
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeVersion(JNIEnv* env, jobject /*thiz*/) {
-    return env->NewStringUTF("iridium-core 1.0 (arm64-v8a c++20 -fno-exceptions -fno-rtti)");
+#if defined(FORGE_HAS_LLAMA)
+    return env->NewStringUTF("iridium-core 1.0 (arm64-v8a c++20 + llama.cpp)");
+#else
+    return env->NewStringUTF("iridium-core 1.0 (arm64-v8a c++20)");
+#endif
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeInitRuntime(
+    JNIEnv* env, jobject /*thiz*/, jstring files_dir, jstring cache_dir) {
+    const char* f = files_dir ? env->GetStringUTFChars(files_dir, nullptr) : nullptr;
+    const char* c = cache_dir ? env->GetStringUTFChars(cache_dir, nullptr) : nullptr;
+    int rc = forge_runtime_init(f, c);
+    if (f) env->ReleaseStringUTFChars(files_dir, f);
+    if (c) env->ReleaseStringUTFChars(cache_dir, c);
+    return rc;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeShutdownRuntime(JNIEnv* /*env*/, jobject /*thiz*/) {
+    forge_runtime_shutdown();
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -160,4 +219,88 @@ Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeAdBlockMatch(
     uint32_t blocked = forge_adblock_match_host(chars, static_cast<size_t>(len));
     env->ReleaseStringUTFChars(host, chars);
     return blocked != 0u ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeSelectVoice(
+    JNIEnv* env, jobject /*thiz*/, jstring voice_id) {
+    if (voice_id == nullptr) return -1;
+    const char* v = env->GetStringUTFChars(voice_id, nullptr);
+    int rc = forge_voice_select(v);
+    env->ReleaseStringUTFChars(voice_id, v);
+    return rc;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeProotStatus(
+    JNIEnv* env, jobject /*thiz*/, jstring rootfs_path) {
+    if (rootfs_path == nullptr) return -1;
+    const char* p = env->GetStringUTFChars(rootfs_path, nullptr);
+    int rc = forge_proot_status(p);
+    env->ReleaseStringUTFChars(rootfs_path, p);
+    return rc;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeCompileIridium(
+    JNIEnv* env, jobject /*thiz*/, jstring source_utf8) {
+    if (source_utf8 == nullptr) return -1;
+    const char* src = env->GetStringUTFChars(source_utf8, nullptr);
+    jsize len = env->GetStringUTFLength(source_utf8);
+    ForgeGateReport report{};
+    int rc = forge_compile_iridium(src, static_cast<size_t>(len), &report);
+    env->ReleaseStringUTFChars(source_utf8, src);
+    return (rc == 0) ? static_cast<jint>(report.passed_mask) : -static_cast<jint>(report.failed_gate);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeSimhashDistance(
+    JNIEnv* env, jobject /*thiz*/, jbyteArray a, jbyteArray b) {
+    if (a == nullptr || b == nullptr || env->GetArrayLength(a) < 32 || env->GetArrayLength(b) < 32) {
+        return 256;
+    }
+    jbyte* pa = env->GetByteArrayElements(a, nullptr);
+    jbyte* pb = env->GetByteArrayElements(b, nullptr);
+    uint32_t d = forge_simhash_distance(reinterpret_cast<const uint8_t*>(pa),
+                                        reinterpret_cast<const uint8_t*>(pb));
+    env->ReleaseByteArrayElements(a, pa, JNI_ABORT);
+    env->ReleaseByteArrayElements(b, pb, JNI_ABORT);
+    return static_cast<jint>(d);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeLoadLlamaModel(
+    JNIEnv* env, jobject /*thiz*/, jstring model_path, jint n_ctx, jint n_threads, jint n_gpu_layers) {
+    if (model_path == nullptr) return -1;
+    const char* p = env->GetStringUTFChars(model_path, nullptr);
+    int rc = forge_llama_load_model(p, n_ctx, n_threads, n_gpu_layers);
+    env->ReleaseStringUTFChars(model_path, p);
+    return rc;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeUnloadLlamaModel(JNIEnv* /*env*/, jobject /*thiz*/) {
+    forge_llama_unload_model();
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeLlamaStatus(JNIEnv* env, jobject /*thiz*/) {
+    return env->NewStringUTF(forge_llama_status());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeGenerateLlama(
+    JNIEnv* env, jobject /*thiz*/, jstring prompt_utf8, jstring grammar_gbnf, jint max_tokens) {
+    if (prompt_utf8 == nullptr) return env->NewStringUTF("");
+    const char* prompt = env->GetStringUTFChars(prompt_utf8, nullptr);
+    const char* grammar = grammar_gbnf ? env->GetStringUTFChars(grammar_gbnf, nullptr) : nullptr;
+    char out_buf[8192];
+    out_buf[0] = '\0';
+    int n = forge_llama_generate(prompt, grammar, max_tokens, out_buf, sizeof(out_buf));
+    env->ReleaseStringUTFChars(prompt_utf8, prompt);
+    if (grammar) env->ReleaseStringUTFChars(grammar_gbnf, grammar);
+    if (n < 0) {
+        return env->NewStringUTF("");
+    }
+    return env->NewStringUTF(out_buf);
 }

@@ -77,6 +77,7 @@ class VoiceEngineController(private val context: Context) {
 
     fun selectVoice(voiceId: String) {
         activeVoiceId = voiceId
+        IridiumNativeBridge.selectVoice(voiceId)
         applyProfile(voiceId)
         val p = profiles.find { it.id == voiceId }
         _statusText.value = "Active voice: ${p?.displayName ?: voiceId}"

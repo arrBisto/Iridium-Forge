@@ -11,6 +11,7 @@ import com.arrbisto.iridiumforge.core.BinaryInspectionResult
 import com.arrbisto.iridiumforge.core.CompileResult
 import com.arrbisto.iridiumforge.core.ForgeSettings
 import com.arrbisto.iridiumforge.core.IridiumCompilerEngine
+import com.arrbisto.iridiumforge.core.IridiumNativeBridge
 import com.arrbisto.iridiumforge.core.KaliEnvironmentStatus
 import com.arrbisto.iridiumforge.core.KaliProotManager
 import com.arrbisto.iridiumforge.core.KeystoreVaultManager
@@ -140,6 +141,9 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
     private val _discoveredModels = MutableStateFlow<List<String>>(emptyList())
     val discoveredModels: StateFlow<List<String>> = _discoveredModels.asStateFlow()
 
+    private val _llamaStatus = MutableStateFlow(IridiumNativeBridge.llamaStatus())
+    val llamaStatus: StateFlow<String> = _llamaStatus.asStateFlow()
+
     private val _browserUrl = MutableStateFlow("https://duckduckgo.com")
     val browserUrl: StateFlow<String> = _browserUrl.asStateFlow()
 
@@ -147,6 +151,11 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
     val toastEvents = _toastEvents.asSharedFlow()
 
     init {
+        IridiumNativeBridge.initRuntime(
+            application.filesDir.absolutePath,
+            application.cacheDir.absolutePath,
+        )
+        _llamaStatus.value = IridiumNativeBridge.llamaStatus()
         viewModelScope.launch {
             repo.ensureSeeded()
             settingsStore.settings.collect { s ->
@@ -527,7 +536,33 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
         _toastEvents.tryEmit(msg)
     }
 
+    fun loadLlamaModel(path: String) {
+        val clean = path.trim()
+        if (clean.isEmpty()) {
+            emitToast("Enter a .gguf model path first")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val gpuLayers = if (settings.value.openClPrefillEnabled) 32 else 0
+            val rc = IridiumNativeBridge.loadLlamaModel(clean, nCtx = 2048, nThreads = 4, nGpuLayers = gpuLayers)
+            val status = IridiumNativeBridge.llamaStatus()
+            _llamaStatus.value = status
+            emitToast(if (rc == 0) "Loaded GGUF model" else status)
+        }
+    }
+
+    fun unloadLlamaModel() {
+        viewModelScope.launch(Dispatchers.IO) {
+            IridiumNativeBridge.unloadLlamaModel()
+            _llamaStatus.value = IridiumNativeBridge.llamaStatus()
+            emitToast("llama.cpp model unloaded")
+        }
+    }
+
     override fun onCleared() {
+        if (IridiumNativeBridge.isNativeLoaded) {
+            runCatching { IridiumNativeBridge.nativeShutdownRuntime() }
+        }
         voiceController.release()
         super.onCleared()
     }

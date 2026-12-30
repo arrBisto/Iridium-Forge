@@ -9,21 +9,75 @@ object IridiumNativeBridge {
     }
 
     external fun nativeVersion(): String
+    external fun nativeInitRuntime(filesDir: String, cacheDir: String): Int
+    external fun nativeShutdownRuntime()
     external fun nativeAdBlockMatch(host: String): Boolean
+    external fun nativeSelectVoice(voiceId: String): Int
+    external fun nativeProotStatus(rootfsPath: String): Int
+    external fun nativeCompileIridium(sourceUtf8: String): Int
+    external fun nativeSimhashDistance(a: ByteArray, b: ByteArray): Int
+    external fun nativeLoadLlamaModel(modelPath: String, nCtx: Int, nThreads: Int, nGpuLayers: Int): Int
+    external fun nativeUnloadLlamaModel()
+    external fun nativeLlamaStatus(): String
+    external fun nativeGenerateLlama(promptUtf8: String, grammarGbnf: String?, maxTokens: Int): String
 
     fun runtimeSummary(): String {
         return if (isNativeLoaded) {
             runCatching { nativeVersion() }.getOrDefault("libiridium_forge.so loaded")
         } else {
-            "Kotlin fallback engine (cross-compile arm64-v8a libiridium_forge.so via CI)"
+            "Kotlin fallback engine (build arm64-v8a libiridium_forge.so via CI)"
         }
     }
 
+    fun initRuntime(filesDir: String, cacheDir: String): Int {
+        return if (isNativeLoaded) runCatching { nativeInitRuntime(filesDir, cacheDir) }.getOrDefault(-1) else 0
+    }
+
     fun checkAdBlockHost(host: String): Boolean {
+        return if (isNativeLoaded) runCatching { nativeAdBlockMatch(host) }.getOrDefault(false) else false
+    }
+
+    fun selectVoice(voiceId: String): Int {
+        return if (isNativeLoaded) runCatching { nativeSelectVoice(voiceId) }.getOrDefault(-1) else 0
+    }
+
+    fun prootStatus(rootfsPath: String): Int? {
+        return if (isNativeLoaded) runCatching { nativeProotStatus(rootfsPath) }.getOrNull() else null
+    }
+
+    fun compileIridiumMask(source: String): Int? {
+        return if (isNativeLoaded) runCatching { nativeCompileIridium(source) }.getOrNull() else null
+    }
+
+    fun simhashDistance(a: ByteArray, b: ByteArray): Int? {
+        return if (isNativeLoaded) runCatching { nativeSimhashDistance(a, b) }.getOrNull() else null
+    }
+
+    fun llamaStatus(): String {
         return if (isNativeLoaded) {
-            runCatching { nativeAdBlockMatch(host) }.getOrDefault(false)
+            runCatching { nativeLlamaStatus() }.getOrDefault("llama.cpp status unavailable")
         } else {
-            false
+            "Kotlin fallback (libiridium_forge.so not loaded — cross-compile via CI to enable llama.cpp)"
         }
+    }
+
+    fun loadLlamaModel(modelPath: String, nCtx: Int = 2048, nThreads: Int = 4, nGpuLayers: Int = 0): Int {
+        return if (isNativeLoaded) {
+            runCatching { nativeLoadLlamaModel(modelPath, nCtx, nThreads, nGpuLayers) }.getOrDefault(-99)
+        } else {
+            -10
+        }
+    }
+
+    fun unloadLlamaModel() {
+        if (isNativeLoaded) {
+            runCatching { nativeUnloadLlamaModel() }
+        }
+    }
+
+    fun generateLlama(prompt: String, grammarGbnf: String? = null, maxTokens: Int = 256): String? {
+        if (!isNativeLoaded) return null
+        val out = runCatching { nativeGenerateLlama(prompt, grammarGbnf, maxTokens) }.getOrNull()
+        return out?.takeIf { it.isNotBlank() }
     }
 }

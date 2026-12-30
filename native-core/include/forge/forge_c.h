@@ -45,6 +45,14 @@ uint32_t forge_adblock_match_host(const char* host_utf8, size_t host_len);
 uint32_t forge_simhash_distance(const uint8_t* a32, const uint8_t* b32);
 int forge_proot_status(const char* rootfs_path);
 int forge_voice_select(const char* voice_id);
+int forge_llama_load_model(const char* model_path, int n_ctx, int n_threads, int n_gpu_layers);
+void forge_llama_unload_model(void);
+const char* forge_llama_status(void);
+int forge_llama_generate(const char* prompt_utf8,
+                         const char* grammar_gbnf,
+                         int max_tokens,
+                         char* out_buf,
+                         size_t out_cap);
 
 #ifdef __cplusplus
 }

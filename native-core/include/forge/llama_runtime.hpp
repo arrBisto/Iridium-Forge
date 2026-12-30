@@ -1,0 +1,40 @@
+#ifndef IRIDIUM_FORGE_LLAMA_RUNTIME_HPP
+#define IRIDIUM_FORGE_LLAMA_RUNTIME_HPP
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string_view>
+
+namespace forge {
+
+class LlamaRuntime final {
+public:
+    LlamaRuntime() noexcept;
+    ~LlamaRuntime() noexcept;
+
+    LlamaRuntime(const LlamaRuntime&) = delete;
+    LlamaRuntime& operator=(const LlamaRuntime&) = delete;
+
+    int load_model(const char* model_path, int n_ctx, int n_threads, int n_gpu_layers) noexcept;
+    void unload_model() noexcept;
+    bool is_loaded() const noexcept;
+    std::string_view status_text() const noexcept;
+
+    int generate(const char* prompt_utf8,
+                 const char* grammar_gbnf,
+                 int max_tokens,
+                 char* out_buf,
+                 size_t out_cap) noexcept;
+
+private:
+    void* model_;
+    void* ctx_;
+    int n_threads_;
+    int n_ctx_;
+    bool backend_initialized_;
+    char status_[160];
+};
+
+} // namespace forge
+
+#endif

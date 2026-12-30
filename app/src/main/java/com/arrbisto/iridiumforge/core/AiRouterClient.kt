@@ -50,8 +50,31 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
             }
         }
 
+        // Attempt native llama.cpp generation when a local GGUF model is loaded
+        if (settings.routerMode == "Offline" && IridiumNativeBridge.isNativeLoaded) {
+            val contextHint = ragChunks.take(2).joinToString("\n") { "${it.title}: ${it.content.take(180)}" }
+            val llamaPrompt = buildString {
+                appendLine(kernelSystemPrompt)
+                if (!attachmentSummary.isNullOrBlank()) appendLine("Attachment: $attachmentSummary")
+                if (contextHint.isNotBlank()) appendLine("Context:\n$contextHint")
+                appendLine("User: $userPrompt")
+                append("Assistant:")
+            }
+            val nativeReply = IridiumNativeBridge.generateLlama(llamaPrompt, maxTokens = 256)
+            if (!nativeReply.isNullOrBlank()) {
+                onPartial(nativeReply)
+                return@withContext nativeReply
+            }
+        }
+
         // Offline local co-pilot backed by RAG brain + live 6-gate verifier
-        val reply = buildOfflineReply(userPrompt, settings.routerMode, attachmentSummary, ragChunks)
+        val reply = buildOfflineReply(
+            prompt = userPrompt,
+            mode = settings.routerMode,
+            onlineAlias = settings.onlineSecretAlias,
+            attachmentSummary = attachmentSummary,
+            ragChunks = ragChunks,
+        )
         onPartial(reply)
         reply
     }
@@ -124,6 +147,7 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
     private fun buildOfflineReply(
         prompt: String,
         mode: String,
+        onlineAlias: String,
         attachmentSummary: String?,
         ragChunks: List<KnowledgeChunk>,
     ): String {
@@ -165,7 +189,7 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
                 }
                 mode == "Vision" || attachmentSummary?.contains("Image") == true -> {
                     appendLine("Screenshot / visual attachment received (`$attachmentSummary`).")
-                    appendLine("For full on-device vision decoding, place `Gemma-4-E4B` + `mmproj` inside your configured Offline Models folder (or switch to Online mode with `@sec:${"openai_api_key"}`).")
+                    appendLine("For full on-device vision decoding, place `Gemma-4-E4B` + `mmproj` inside your configured Offline Models folder (or switch to Online mode with `@sec:$onlineAlias`).")
                 }
                 else -> {
                     appendLine("I'm running in **$mode** mode with your local IRIDIUM `SLOT_1_KERNEL` context active.")

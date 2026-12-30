@@ -107,6 +107,7 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
     val installedApps by vm.installedApps.collectAsStateWithLifecycle()
     val showAppsSheet by vm.showInstalledAppsSheet.collectAsStateWithLifecycle()
     val discoveredModels by vm.discoveredModels.collectAsStateWithLifecycle()
+    val llamaStatus by vm.llamaStatus.collectAsStateWithLifecycle()
     val agenticSnapshot by AgenticAccessibilityService.snapshot.collectAsStateWithLifecycle()
 
     val isSpeaking by vm.voiceController.isSpeaking.collectAsStateWithLifecycle()
@@ -297,6 +298,9 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
                     voiceProfiles = vm.voiceController.profiles,
                     agenticSnapshot = agenticSnapshot,
                     agenticEnabled = vm.isAgenticEnabled(),
+                    llamaStatus = llamaStatus,
+                    onLoadLlamaModel = vm::loadLlamaModel,
+                    onUnloadLlamaModel = vm::unloadLlamaModel,
                     onAddSecret = vm::saveVaultSecret,
                     onDeleteSecret = vm::deleteVaultSecret,
                     onUpdateRouterMode = { mode -> vm.viewModelScopeLaunch { vm.settingsStore.setRouterMode(mode) } },

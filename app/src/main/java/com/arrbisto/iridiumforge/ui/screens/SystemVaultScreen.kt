@@ -75,6 +75,9 @@ fun SystemVaultScreen(
     voiceProfiles: List<VoiceProfile>,
     agenticSnapshot: AgenticSnapshot,
     agenticEnabled: Boolean,
+    llamaStatus: String,
+    onLoadLlamaModel: (String) -> Unit,
+    onUnloadLlamaModel: () -> Unit,
     onAddSecret: (String, String, String, String) -> Unit,
     onDeleteSecret: (String) -> Unit,
     onUpdateRouterMode: (String) -> Unit,
@@ -173,6 +176,7 @@ fun SystemVaultScreen(
             var endpoint by remember(settings.onlineEndpointUrl) { mutableStateOf(settings.onlineEndpointUrl) }
             var model by remember(settings.onlineModelName) { mutableStateOf(settings.onlineModelName) }
             var alias by remember(settings.onlineSecretAlias) { mutableStateOf(settings.onlineSecretAlias) }
+            var ggufPath by remember { mutableStateOf("") }
 
             SubScreenScaffold(
                 title = "AI Router & Models",
@@ -195,6 +199,48 @@ fun SystemVaultScreen(
                             ToggleRow("Speculative Decoding (0.5B Draft)", settings.speculativeDraftEnabled, onToggleSpeculative)
                             ToggleRow("Adreno OpenCL Prefill Offload", settings.openClPrefillEnabled, onToggleOpenCl)
                             ToggleRow("Browser adblock.mmap Filter", settings.adBlockEnabled, onToggleAdBlock)
+                        }
+                    }
+                    item {
+                        GlassCard {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("llama.cpp Local Engine", style = MaterialTheme.typography.titleMedium, color = IceWhite)
+                                StatusPill(
+                                    text = if (IridiumNativeBridge.isNativeLoaded) "NATIVE" else "JVM",
+                                    color = if (IridiumNativeBridge.isNativeLoaded) GatePass else GateWarn,
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(llamaStatus, style = MaterialTheme.typography.bodySmall, color = MistGray)
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = ggufPath,
+                                onValueChange = { ggufPath = it },
+                                label = { Text("GGUF Model Path", color = MistGray) },
+                                placeholder = { Text("/data/user/0/.../qwen2.5-coder.gguf", color = MistGray) },
+                                modifier = Modifier.fillMaxWidth().testTag("llama_gguf_path_input"),
+                                colors = sysFieldColors(),
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { onLoadLlamaModel(ggufPath) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = OledBlack),
+                                    modifier = Modifier.testTag("llama_load_btn"),
+                                ) {
+                                    Text("Load GGUF")
+                                }
+                                OutlinedButton(
+                                    onClick = onUnloadLlamaModel,
+                                    modifier = Modifier.testTag("llama_unload_btn"),
+                                ) {
+                                    Text("Unload", color = ElectricCyan)
+                                }
+                            }
                         }
                     }
                     item {
