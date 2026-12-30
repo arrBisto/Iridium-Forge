@@ -5,6 +5,7 @@
 #include "forge/plugins.hpp"
 #include "forge/voice_engine.hpp"
 
+#include <cstdio>
 #include <jni.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -275,6 +276,19 @@ Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeLoadLlamaModel(
     const char* p = env->GetStringUTFChars(model_path, nullptr);
     int rc = forge_llama_load_model(p, n_ctx, n_threads, n_gpu_layers);
     env->ReleaseStringUTFChars(model_path, p);
+    return rc;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeLoadModelFd(
+    JNIEnv* /*env*/, jobject /*thiz*/, jint fd, jint n_ctx, jint n_threads, jint n_gpu_layers) {
+    if (fd < 0) return -1;
+    int dup_fd = dup(fd);
+    if (dup_fd < 0) return -2;
+    char fd_path[64];
+    std::snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", dup_fd);
+    int rc = forge_llama_load_model(fd_path, n_ctx, n_threads, n_gpu_layers);
+    close(dup_fd);
     return rc;
 }
 

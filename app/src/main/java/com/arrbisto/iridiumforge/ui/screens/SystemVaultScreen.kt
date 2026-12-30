@@ -5,8 +5,10 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,25 +20,33 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,20 +58,26 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.arrbisto.iridiumforge.core.AgenticSnapshot
 import com.arrbisto.iridiumforge.core.ForgeSettings
+import com.arrbisto.iridiumforge.core.GgufModelItem
+import com.arrbisto.iridiumforge.core.GgufModelScanner
 import com.arrbisto.iridiumforge.core.IridiumNativeBridge
 import com.arrbisto.iridiumforge.core.KeystoreVaultManager
-import com.arrbisto.iridiumforge.core.AgenticSnapshot
 import com.arrbisto.iridiumforge.core.VoiceProfile
 import com.arrbisto.iridiumforge.data.local.VaultEntryMeta
 import com.arrbisto.iridiumforge.ui.components.GlassCard
 import com.arrbisto.iridiumforge.ui.components.StatusPill
 import com.arrbisto.iridiumforge.ui.components.SubScreenScaffold
 import com.example.ui.theme.CyanHairline
+import com.example.ui.theme.CyanHairlineStrong
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.GatePass
 import com.example.ui.theme.GateWarn
+import com.example.ui.theme.GlassDarkCyan
+import com.example.ui.theme.GlassElevated
 import com.example.ui.theme.IceWhite
 import com.example.ui.theme.MistGray
 import com.example.ui.theme.OledBlack
@@ -76,7 +92,14 @@ fun SystemVaultScreen(
     agenticSnapshot: AgenticSnapshot,
     agenticEnabled: Boolean,
     llamaStatus: String,
-    onLoadLlamaModel: (String) -> Unit,
+    availableModels: List<GgufModelItem>,
+    selectedPrimaryModel: GgufModelItem?,
+    selectedDraftModel: GgufModelItem?,
+    onPickModelsFolder: () -> Unit,
+    onRescanModels: () -> Unit,
+    onSelectPrimaryModel: (GgufModelItem) -> Unit,
+    onSelectDraftModel: (GgufModelItem?) -> Unit,
+    onLoadSelectedModels: () -> Unit,
     onUnloadLlamaModel: () -> Unit,
     onAddSecret: (String, String, String, String) -> Unit,
     onDeleteSecret: (String) -> Unit,
@@ -176,7 +199,8 @@ fun SystemVaultScreen(
             var endpoint by remember(settings.onlineEndpointUrl) { mutableStateOf(settings.onlineEndpointUrl) }
             var model by remember(settings.onlineModelName) { mutableStateOf(settings.onlineModelName) }
             var alias by remember(settings.onlineSecretAlias) { mutableStateOf(settings.onlineSecretAlias) }
-            var ggufPath by remember { mutableStateOf("") }
+            var primaryExpanded by remember { mutableStateOf(false) }
+            var draftExpanded by remember { mutableStateOf(false) }
 
             SubScreenScaffold(
                 title = "AI Router & Models",
@@ -202,7 +226,7 @@ fun SystemVaultScreen(
                         }
                     }
                     item {
-                        GlassCard {
+                        GlassCard(highlighted = true) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -214,28 +238,173 @@ fun SystemVaultScreen(
                                     color = if (IridiumNativeBridge.isNativeLoaded) GatePass else GateWarn,
                                 )
                             }
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(4.dp))
                             Text(llamaStatus, style = MaterialTheme.typography.bodySmall, color = MistGray)
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(
-                                value = ggufPath,
-                                onValueChange = { ggufPath = it },
-                                label = { Text("GGUF Model Path", color = MistGray) },
-                                placeholder = { Text("/data/user/0/.../qwen2.5-coder.gguf", color = MistGray) },
-                                modifier = Modifier.fillMaxWidth().testTag("llama_gguf_path_input"),
-                                colors = sysFieldColors(),
-                            )
                             Spacer(Modifier.height(10.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedButton(
+                                    onClick = onPickModelsFolder,
+                                    border = BorderStroke(1.dp, CyanHairlineStrong),
+                                    modifier = Modifier.weight(1f).testTag("llama_select_folder_btn"),
+                                ) {
+                                    Icon(Icons.Default.FolderOpen, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Select Models Folder", color = ElectricCyan)
+                                }
+                                IconButton(
+                                    onClick = onRescanModels,
+                                    modifier = Modifier.testTag("llama_rescan_models_btn"),
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Rescan GGUF models", tint = ElectricCyan)
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "${GgufModelScanner.formatFolderLabel(settings.modelsFolderUri)} · ${availableModels.size} .gguf file(s)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (availableModels.isEmpty()) MistGray else GatePass,
+                            )
+
+                            Spacer(Modifier.height(12.dp))
+                            Text("Primary Model (.gguf)", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+                            Spacer(Modifier.height(4.dp))
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                Surface(
+                                    onClick = { primaryExpanded = true },
+                                    color = GlassDarkCyan,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, CyanHairlineStrong),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("llama_primary_dropdown"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = selectedPrimaryModel?.let { "${it.name} (${it.sizeLabel})" }
+                                                ?: settings.primaryModelName.ifBlank { "No .gguf models found" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (selectedPrimaryModel != null) IceWhite else MistGray,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Choose primary model", tint = ElectricCyan)
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = primaryExpanded,
+                                    onDismissRequest = { primaryExpanded = false },
+                                    modifier = Modifier.background(GlassElevated),
+                                ) {
+                                    if (availableModels.isEmpty()) {
+                                        DropdownMenuItem(
+                                            text = { Text("Select a folder containing .gguf files", color = MistGray) },
+                                            onClick = { primaryExpanded = false },
+                                        )
+                                    } else {
+                                        availableModels.forEach { item ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Column {
+                                                        Text(item.name, style = MaterialTheme.typography.bodySmall, color = IceWhite)
+                                                        Text(item.sizeLabel, style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+                                                    }
+                                                },
+                                                onClick = {
+                                                    onSelectPrimaryModel(item)
+                                                    primaryExpanded = false
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(10.dp))
+                            Text("Speculative Draft Model (Optional .gguf)", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+                            Spacer(Modifier.height(4.dp))
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                Surface(
+                                    onClick = { draftExpanded = true },
+                                    color = GlassDarkCyan,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, CyanHairline),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("llama_draft_dropdown"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = selectedDraftModel?.let { "${it.name} (${it.sizeLabel})" }
+                                                ?: "None (single-model decode)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (selectedDraftModel != null) IceWhite else MistGray,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Choose draft model", tint = ElectricCyan)
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = draftExpanded,
+                                    onDismissRequest = { draftExpanded = false },
+                                    modifier = Modifier.background(GlassElevated),
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("None (disabled)", color = MistGray) },
+                                        onClick = {
+                                            onSelectDraftModel(null)
+                                            draftExpanded = false
+                                        },
+                                    )
+                                    availableModels
+                                        .filterNot { it.uriString == selectedPrimaryModel?.uriString }
+                                        .forEach { item ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Column {
+                                                        Text(item.name, style = MaterialTheme.typography.bodySmall, color = IceWhite)
+                                                        Text(item.sizeLabel, style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+                                                    }
+                                                },
+                                                onClick = {
+                                                    onSelectDraftModel(item)
+                                                    draftExpanded = false
+                                                },
+                                            )
+                                        }
+                                }
+                            }
+
+                            Spacer(Modifier.height(12.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = { onLoadLlamaModel(ggufPath) },
+                                    onClick = onLoadSelectedModels,
+                                    enabled = selectedPrimaryModel != null,
                                     colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = OledBlack),
-                                    modifier = Modifier.testTag("llama_load_btn"),
+                                    modifier = Modifier.weight(1f).testTag("llama_load_btn"),
                                 ) {
                                     Text("Load GGUF")
                                 }
                                 OutlinedButton(
                                     onClick = onUnloadLlamaModel,
+                                    border = BorderStroke(1.dp, CyanHairlineStrong),
                                     modifier = Modifier.testTag("llama_unload_btn"),
                                 ) {
                                     Text("Unload", color = ElectricCyan)

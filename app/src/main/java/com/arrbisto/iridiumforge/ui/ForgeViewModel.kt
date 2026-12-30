@@ -3,6 +3,7 @@ package com.arrbisto.iridiumforge.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.arrbisto.iridiumforge.core.AdBlockEngine
@@ -10,6 +11,8 @@ import com.arrbisto.iridiumforge.core.AiRouterClient
 import com.arrbisto.iridiumforge.core.BinaryInspectionResult
 import com.arrbisto.iridiumforge.core.CompileResult
 import com.arrbisto.iridiumforge.core.ForgeSettings
+import com.arrbisto.iridiumforge.core.GgufModelItem
+import com.arrbisto.iridiumforge.core.GgufModelScanner
 import com.arrbisto.iridiumforge.core.IridiumCompilerEngine
 import com.arrbisto.iridiumforge.core.IridiumNativeBridge
 import com.arrbisto.iridiumforge.core.KaliEnvironmentStatus
@@ -41,6 +44,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -150,6 +154,15 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
     private val _discoveredModels = MutableStateFlow<List<String>>(emptyList())
     val discoveredModels: StateFlow<List<String>> = _discoveredModels.asStateFlow()
 
+    private val _availableModels = MutableStateFlow<List<GgufModelItem>>(emptyList())
+    val availableModels: StateFlow<List<GgufModelItem>> = _availableModels.asStateFlow()
+
+    private val _selectedPrimaryModel = MutableStateFlow<GgufModelItem?>(null)
+    val selectedPrimaryModel: StateFlow<GgufModelItem?> = _selectedPrimaryModel.asStateFlow()
+
+    private val _selectedDraftModel = MutableStateFlow<GgufModelItem?>(null)
+    val selectedDraftModel: StateFlow<GgufModelItem?> = _selectedDraftModel.asStateFlow()
+
     private val _llamaStatus = MutableStateFlow(IridiumNativeBridge.llamaStatus())
     val llamaStatus: StateFlow<String> = _llamaStatus.asStateFlow()
 
@@ -167,6 +180,12 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
         _llamaStatus.value = IridiumNativeBridge.llamaStatus()
         viewModelScope.launch {
             repo.ensureSeeded()
+            val initial = settingsStore.settings.first()
+            scanAndSelectModels(initial.modelsFolderUri, initial.primaryModelUri, initial.draftModelUri, showToast = false)
+            val savedPrimary = _selectedPrimaryModel.value
+            if (IridiumNativeBridge.isNativeLoaded && initial.primaryModelUri.isNotBlank() && savedPrimary != null) {
+                loadLlamaModelInternal(savedPrimary, _selectedDraftModel.value, initial.openClPrefillEnabled, silent = true)
+            }
             settingsStore.settings.collect { s ->
                 voiceController.selectVoice(s.activeVoice)
             }
@@ -301,8 +320,10 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             }
-            settingsStore.setModelsFolderUri(uri.toString())
-            emitToast("Models folder linked")
+            val uriStr = uri.toString()
+            settingsStore.setModelsFolderUri(uriStr)
+            val current = settings.value
+            scanAndSelectModels(uriStr, current.primaryModelUri, current.draftModelUri, showToast = true)
         }
     }
 
@@ -320,16 +341,59 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun scanDeviceModels() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val found = mutableListOf<String>()
-            val app = getApplication<Application>()
-            val roots = listOfNotNull(app.filesDir, app.getExternalFilesDir(null))
-            roots.forEach { dir ->
-                dir.walkTopDown().maxDepth(3).filter { it.isFile && it.name.endsWith(".gguf", ignoreCase = true) }
-                    .forEach { found += "${it.name} (${"%.0f".format(it.length() / (1024f * 1024f))} MB)" }
+        viewModelScope.launch {
+            val current = settings.value
+            scanAndSelectModels(current.modelsFolderUri, current.primaryModelUri, current.draftModelUri, showToast = true)
+        }
+    }
+
+    fun selectPrimaryModel(model: GgufModelItem) {
+        _selectedPrimaryModel.value = model
+        viewModelScope.launch {
+            settingsStore.setPrimaryModel(model.uriString, model.name)
+            if (_selectedDraftModel.value?.uriString == model.uriString) {
+                _selectedDraftModel.value = null
+                settingsStore.setDraftModel("", "")
             }
-            _discoveredModels.value = found
-            emitToast(if (found.isEmpty()) "No local .gguf files found in app storage yet" else "Found ${found.size} .gguf model(s)")
+        }
+    }
+
+    fun selectDraftModel(model: GgufModelItem?) {
+        _selectedDraftModel.value = model
+        viewModelScope.launch {
+            settingsStore.setDraftModel(model?.uriString.orEmpty(), model?.name.orEmpty())
+        }
+    }
+
+    private suspend fun scanAndSelectModels(
+        folderUri: String,
+        persistedPrimaryUri: String,
+        persistedDraftUri: String,
+        showToast: Boolean,
+    ) {
+        val models = withContext(Dispatchers.IO) {
+            GgufModelScanner.scanModelsFolder(getApplication(), folderUri)
+        }
+        _availableModels.value = models
+        _discoveredModels.value = models.map { "${it.name} (${it.sizeLabel})" }
+
+        val primary = GgufModelScanner.pickDefaultPrimary(models, persistedPrimaryUri)
+        val draft = primary?.let { GgufModelScanner.pickDefaultDraft(models, it.uriString, persistedDraftUri) }
+
+        _selectedPrimaryModel.value = primary
+        _selectedDraftModel.value = draft
+
+        if (primary != null) {
+            settingsStore.setPrimaryModel(primary.uriString, primary.name)
+        }
+        if (draft != null) {
+            settingsStore.setDraftModel(draft.uriString, draft.name)
+        }
+        if (showToast) {
+            emitToast(
+                if (models.isEmpty()) "No .gguf files found in selected folder"
+                else "Found ${models.size} .gguf model(s)",
+            )
         }
     }
 
@@ -578,18 +642,46 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
         _toastEvents.tryEmit(msg)
     }
 
-    fun loadLlamaModel(path: String) {
-        val clean = path.trim()
-        if (clean.isEmpty()) {
-            emitToast("Enter a .gguf model path first")
+    fun loadSelectedLlamaModels() {
+        val primary = _selectedPrimaryModel.value
+        if (primary == null) {
+            emitToast("Select a primary .gguf model first")
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            val gpuLayers = if (settings.value.openClPrefillEnabled) 32 else 0
-            val rc = IridiumNativeBridge.loadLlamaModel(clean, nCtx = 2048, nThreads = 4, nGpuLayers = gpuLayers)
-            val status = IridiumNativeBridge.llamaStatus()
-            _llamaStatus.value = status
-            emitToast(if (rc == 0) "Loaded GGUF model" else status)
+        val draft = _selectedDraftModel.value
+        val useOpenCl = settings.value.openClPrefillEnabled
+        viewModelScope.launch {
+            settingsStore.setPrimaryModel(primary.uriString, primary.name)
+            settingsStore.setDraftModel(draft?.uriString.orEmpty(), draft?.name.orEmpty())
+            loadLlamaModelInternal(primary, draft, useOpenCl, silent = false)
+        }
+    }
+
+    private suspend fun loadLlamaModelInternal(
+        primary: GgufModelItem,
+        draft: GgufModelItem?,
+        useOpenCl: Boolean,
+        silent: Boolean,
+    ) = withContext(Dispatchers.IO) {
+        val gpuLayers = if (useOpenCl) 32 else 0
+        val app = getApplication<Application>()
+        val uri = Uri.parse(primary.uriString)
+        val rc = runCatching {
+            val pfd = if (uri.scheme == "file" && uri.path != null) {
+                ParcelFileDescriptor.open(File(uri.path!!), ParcelFileDescriptor.MODE_READ_ONLY)
+            } else {
+                app.contentResolver.openFileDescriptor(uri, "r")
+            }
+            pfd?.use { descriptor ->
+                IridiumNativeBridge.loadLlamaModelFd(descriptor.fd, nCtx = 2048, nThreads = 4, nGpuLayers = gpuLayers)
+            } ?: -2
+        }.getOrElse { -3 }
+
+        val baseStatus = IridiumNativeBridge.llamaStatus()
+        val draftNote = if (draft != null) " · draft: ${draft.name}" else ""
+        _llamaStatus.value = if (rc == 0) "${primary.name} ($baseStatus)$draftNote" else "$baseStatus (${primary.name})"
+        if (!silent) {
+            emitToast(if (rc == 0) "Loaded ${primary.name}" else _llamaStatus.value)
         }
     }
 

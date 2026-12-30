@@ -17,6 +17,7 @@ object IridiumNativeBridge {
     external fun nativeCompileIridium(sourceUtf8: String): Int
     external fun nativeSimhashDistance(a: ByteArray, b: ByteArray): Int
     external fun nativeLoadLlamaModel(modelPath: String, nCtx: Int, nThreads: Int, nGpuLayers: Int): Int
+    external fun nativeLoadModelFd(fd: Int, nCtx: Int, nThreads: Int, nGpuLayers: Int): Int
     external fun nativeUnloadLlamaModel()
     external fun nativeLlamaStatus(): String
     external fun nativeGenerateLlama(promptUtf8: String, grammarGbnf: String?, maxTokens: Int): String
@@ -64,6 +65,14 @@ object IridiumNativeBridge {
     fun loadLlamaModel(modelPath: String, nCtx: Int = 2048, nThreads: Int = 4, nGpuLayers: Int = 0): Int {
         return if (isNativeLoaded) {
             runCatching { nativeLoadLlamaModel(modelPath, nCtx, nThreads, nGpuLayers) }.getOrDefault(-99)
+        } else {
+            -10
+        }
+    }
+
+    fun loadLlamaModelFd(fd: Int, nCtx: Int = 2048, nThreads: Int = 4, nGpuLayers: Int = 0): Int {
+        return if (isNativeLoaded) {
+            runCatching { nativeLoadModelFd(fd, nCtx, nThreads, nGpuLayers) }.getOrDefault(-99)
         } else {
             -10
         }

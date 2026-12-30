@@ -60,7 +60,11 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
                 appendLine("User: $userPrompt")
                 append("Assistant:")
             }
-            val nativeReply = IridiumNativeBridge.generateLlama(llamaPrompt, maxTokens = 256)
+            val nativeReply = IridiumNativeBridge.generateLlama(
+                prompt = llamaPrompt,
+                grammarGbnf = null,
+                maxTokens = 256,
+            )
             if (!nativeReply.isNullOrBlank()) {
                 onPartial(nativeReply)
                 return@withContext nativeReply

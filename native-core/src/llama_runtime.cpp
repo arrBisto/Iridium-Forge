@@ -140,13 +140,14 @@ int LlamaRuntime::generate(const char* prompt_utf8,
     }
 
     llama_sampler* sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    if (grammar_gbnf != nullptr && grammar_gbnf[0] != '\0') {
+    const bool use_grammar = (grammar_gbnf != nullptr && grammar_gbnf[0] != '\0');
+    if (use_grammar) {
         llama_sampler* gram = llama_sampler_init_grammar(vocab, grammar_gbnf, "root");
         if (gram != nullptr) {
             llama_sampler_chain_add(sampler, gram);
         }
     }
-    llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.2f));
+    llama_sampler_chain_add(sampler, llama_sampler_init_temp(use_grammar ? 0.2f : 0.6f));
     llama_sampler_chain_add(sampler, llama_sampler_init_dist(42u));
 
     size_t written = 0u;

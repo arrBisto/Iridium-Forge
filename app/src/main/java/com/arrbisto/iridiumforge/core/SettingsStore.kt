@@ -14,6 +14,10 @@ data class ForgeSettings(
     val onboardingComplete: Boolean = false,
     val modelsFolderUri: String = "",
     val exportFolderUri: String = "",
+    val primaryModelUri: String = "",
+    val primaryModelName: String = "",
+    val draftModelUri: String = "",
+    val draftModelName: String = "",
     val routerMode: String = "Offline",
     val onlineEndpointUrl: String = "https://api.openai.com/v1/chat/completions",
     val onlineModelName: String = "gpt-4o-mini",
@@ -29,6 +33,10 @@ class SettingsStore(private val context: Context) {
     private val keyDone = booleanPreferencesKey("done")
     private val keyModels = stringPreferencesKey("models_uri")
     private val keyExport = stringPreferencesKey("export_uri")
+    private val keyPrimaryModelUri = stringPreferencesKey("primary_model_uri")
+    private val keyPrimaryModelName = stringPreferencesKey("primary_model_name")
+    private val keyDraftModelUri = stringPreferencesKey("draft_model_uri")
+    private val keyDraftModelName = stringPreferencesKey("draft_model_name")
     private val keyRouter = stringPreferencesKey("router_mode")
     private val keyEndpoint = stringPreferencesKey("endpoint_url")
     private val keyModel = stringPreferencesKey("model_name")
@@ -44,6 +52,10 @@ class SettingsStore(private val context: Context) {
             onboardingComplete = p[keyDone] ?: false,
             modelsFolderUri = p[keyModels] ?: "",
             exportFolderUri = p[keyExport] ?: "",
+            primaryModelUri = p[keyPrimaryModelUri] ?: "",
+            primaryModelName = p[keyPrimaryModelName] ?: "",
+            draftModelUri = p[keyDraftModelUri] ?: "",
+            draftModelName = p[keyDraftModelName] ?: "",
             routerMode = p[keyRouter] ?: "Offline",
             onlineEndpointUrl = p[keyEndpoint] ?: "https://api.openai.com/v1/chat/completions",
             onlineModelName = p[keyModel] ?: "gpt-4o-mini",
@@ -65,6 +77,20 @@ class SettingsStore(private val context: Context) {
     suspend fun setOpenClPrefill(enabled: Boolean) = updateBool(keyOpenCl, enabled)
     suspend fun setAdBlockEnabled(enabled: Boolean) = updateBool(keyAdBlock, enabled)
     suspend fun setAgenticOverlay(active: Boolean) = updateBool(keyOverlay, active)
+
+    suspend fun setPrimaryModel(uri: String, name: String) {
+        context.forgePrefs.edit {
+            it[keyPrimaryModelUri] = uri.trim()
+            it[keyPrimaryModelName] = name.trim()
+        }
+    }
+
+    suspend fun setDraftModel(uri: String, name: String) {
+        context.forgePrefs.edit {
+            it[keyDraftModelUri] = uri.trim()
+            it[keyDraftModelName] = name.trim()
+        }
+    }
 
     suspend fun setOnlineConfig(endpoint: String, model: String, alias: String) {
         context.forgePrefs.edit {

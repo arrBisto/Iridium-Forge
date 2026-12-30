@@ -108,6 +108,9 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
     val installedApps by vm.installedApps.collectAsStateWithLifecycle()
     val showAppsSheet by vm.showInstalledAppsSheet.collectAsStateWithLifecycle()
     val discoveredModels by vm.discoveredModels.collectAsStateWithLifecycle()
+    val availableModels by vm.availableModels.collectAsStateWithLifecycle()
+    val selectedPrimaryModel by vm.selectedPrimaryModel.collectAsStateWithLifecycle()
+    val selectedDraftModel by vm.selectedDraftModel.collectAsStateWithLifecycle()
     val llamaStatus by vm.llamaStatus.collectAsStateWithLifecycle()
     val agenticSnapshot by AgenticAccessibilityService.snapshot.collectAsStateWithLifecycle()
 
@@ -303,7 +306,14 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
                     agenticSnapshot = agenticSnapshot,
                     agenticEnabled = vm.isAgenticEnabled(),
                     llamaStatus = llamaStatus,
-                    onLoadLlamaModel = vm::loadLlamaModel,
+                    availableModels = availableModels,
+                    selectedPrimaryModel = selectedPrimaryModel,
+                    selectedDraftModel = selectedDraftModel,
+                    onPickModelsFolder = { modelsFolderPicker.launch(null) },
+                    onRescanModels = vm::scanDeviceModels,
+                    onSelectPrimaryModel = vm::selectPrimaryModel,
+                    onSelectDraftModel = vm::selectDraftModel,
+                    onLoadSelectedModels = vm::loadSelectedLlamaModels,
                     onUnloadLlamaModel = vm::unloadLlamaModel,
                     onAddSecret = vm::saveVaultSecret,
                     onDeleteSecret = vm::deleteVaultSecret,
