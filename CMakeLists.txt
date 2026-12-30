@@ -1,4 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
+if(ANDROID AND NOT DEFINED ANDROID_PLATFORM)
+    set(ANDROID_PLATFORM "android-26" CACHE STRING "Minimum Android API level for native-core (libaaudio)")
+endif()
 project(IridiumForgeNative LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
