@@ -102,6 +102,7 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
     val gotchas by vm.gotchas.collectAsStateWithLifecycle()
     val terminalEntries by vm.terminalEntries.collectAsStateWithLifecycle()
     val kaliStatus by vm.kaliStatus.collectAsStateWithLifecycle()
+    val kaliProgress by vm.kaliInstallProgress.collectAsStateWithLifecycle()
     val blockedAds by vm.blockedAdsCount.collectAsStateWithLifecycle()
     val browserUrl by vm.browserUrl.collectAsStateWithLifecycle()
     val installedApps by vm.installedApps.collectAsStateWithLifecycle()
@@ -154,6 +155,7 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
         OnboardingWizard(
             settings = settings,
             kaliStatus = kaliStatus,
+            kaliProgress = kaliProgress,
             discoveredModels = discoveredModels,
             agenticEnabled = vm.isAgenticEnabled(),
             onPickModelsFolder = { modelsFolderPicker.launch(null) },
@@ -164,6 +166,8 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
                 vm.runTerminalCommand("forge-bootstrap")
                 vm.emitToast("Kali bootstrap script staged in app files")
             },
+            onInstallFullKali = vm::startFullKaliInstall,
+            onCancelKaliInstall = vm::cancelKaliInstall,
             onFinish = vm::completeOnboarding,
         )
         return

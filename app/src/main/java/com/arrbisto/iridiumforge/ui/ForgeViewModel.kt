@@ -13,6 +13,8 @@ import com.arrbisto.iridiumforge.core.ForgeSettings
 import com.arrbisto.iridiumforge.core.IridiumCompilerEngine
 import com.arrbisto.iridiumforge.core.IridiumNativeBridge
 import com.arrbisto.iridiumforge.core.KaliEnvironmentStatus
+import com.arrbisto.iridiumforge.core.KaliInstallProgress
+import com.arrbisto.iridiumforge.core.KaliInstallStage
 import com.arrbisto.iridiumforge.core.KaliProotManager
 import com.arrbisto.iridiumforge.core.KeystoreVaultManager
 import com.arrbisto.iridiumforge.core.SettingsStore
@@ -30,7 +32,9 @@ import com.arrbisto.iridiumforge.data.local.VaultEntryMeta
 import com.arrbisto.iridiumforge.data.repository.ForgeRepository
 import java.io.File
 import java.io.OutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -131,6 +135,11 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _kaliStatus = MutableStateFlow(kaliManager.ensureDirectoriesAndBootstrap())
     val kaliStatus: StateFlow<KaliEnvironmentStatus> = _kaliStatus.asStateFlow()
+
+    private val _kaliInstallProgress = MutableStateFlow(KaliInstallProgress())
+    val kaliInstallProgress: StateFlow<KaliInstallProgress> = _kaliInstallProgress.asStateFlow()
+
+    private var kaliInstallJob: Job? = null
 
     private val _installedApps = MutableStateFlow<List<InstalledAppItem>>(emptyList())
     val installedApps: StateFlow<List<InstalledAppItem>> = _installedApps.asStateFlow()
@@ -481,6 +490,39 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
         _kaliStatus.value = kaliManager.ensureDirectoriesAndBootstrap()
     }
 
+    fun startFullKaliInstall() {
+        if (kaliInstallJob?.isActive == true) {
+            emitToast("Kali rootfs download already running")
+            return
+        }
+        kaliInstallJob = viewModelScope.launch {
+            try {
+                val result = kaliManager.downloadAndInstallFullRootfs { progress ->
+                    _kaliInstallProgress.value = progress
+                }
+                _kaliStatus.value = kaliManager.status()
+                result.onSuccess {
+                    emitToast("Full Kali ARM64 rootfs step complete")
+                }.onFailure { err ->
+                    emitToast("Kali install failed: ${err.message ?: "unknown error"}")
+                }
+            } catch (_: CancellationException) {
+                _kaliInstallProgress.value = KaliInstallProgress(
+                    stage = KaliInstallStage.IDLE,
+                    message = "Download paused — partial progress kept for resume.",
+                )
+                _kaliStatus.value = kaliManager.status()
+                emitToast("Kali download paused")
+            }
+        }
+    }
+
+    fun cancelKaliInstall() {
+        kaliManager.cancelInstall()
+        kaliInstallJob?.cancel()
+        kaliInstallJob = null
+    }
+
     fun saveVaultSecret(alias: String, providerLabel: String, description: String, secretPlaintext: String) {
         val cleanAlias = KeystoreVaultManager.sanitizeAlias(alias)
         if (cleanAlias.isBlank() || secretPlaintext.isBlank()) {
@@ -560,6 +602,7 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        kaliManager.cancelInstall()
         if (IridiumNativeBridge.isNativeLoaded) {
             runCatching { IridiumNativeBridge.nativeShutdownRuntime() }
         }

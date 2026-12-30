@@ -133,7 +133,7 @@ int LlamaRuntime::generate(const char* prompt_utf8,
         return -3;
     }
 
-    llama_memory_clear(llama_get_memory(ctx), true);
+    llama_kv_cache_clear(ctx);
 
     llama_batch batch = llama_batch_get_one(tokens, n_tokens);
     if (llama_decode(ctx, batch) != 0) {

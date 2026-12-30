@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -49,14 +50,18 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.arrbisto.iridiumforge.core.ForgeSettings
 import com.arrbisto.iridiumforge.core.KaliEnvironmentStatus
+import com.arrbisto.iridiumforge.core.KaliInstallProgress
+import com.arrbisto.iridiumforge.core.KaliInstallStage
 import com.arrbisto.iridiumforge.ui.components.GlassCard
 import com.arrbisto.iridiumforge.ui.components.StatusPill
 import com.example.R
 import com.example.ui.theme.CyanHairlineStrong
 import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.GateFail
 import com.example.ui.theme.GatePass
 import com.example.ui.theme.GateWarn
 import com.example.ui.theme.GlassDarkCyan
+import com.example.ui.theme.GlassElevated
 import com.example.ui.theme.IceWhite
 import com.example.ui.theme.MistGray
 import com.example.ui.theme.OledBlack
@@ -65,12 +70,15 @@ import com.example.ui.theme.OledBlack
 fun OnboardingWizard(
     settings: ForgeSettings,
     kaliStatus: KaliEnvironmentStatus,
+    kaliProgress: KaliInstallProgress,
     discoveredModels: List<String>,
     agenticEnabled: Boolean,
     onPickModelsFolder: () -> Unit,
     onPickExportFolder: () -> Unit,
     onScanModels: () -> Unit,
     onStageKali: () -> Unit,
+    onInstallFullKali: () -> Unit,
+    onCancelKaliInstall: () -> Unit,
     onFinish: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -237,34 +245,114 @@ fun OnboardingWizard(
             }
 
             item {
+                val isKaliActive = kaliProgress.stage in listOf(
+                    KaliInstallStage.CHECKING_SUMS,
+                    KaliInstallStage.DOWNLOADING,
+                    KaliInstallStage.VERIFYING_SHA256,
+                    KaliInstallStage.EXTRACTING,
+                    KaliInstallStage.PROVISIONING,
+                )
+                val pillText = when {
+                    kaliStatus.rootfsInstalled && kaliStatus.verifierProvisioned -> "READY"
+                    kaliStatus.rootfsInstalled -> "INSTALLED"
+                    isKaliActive -> kaliProgress.stage.name.replace('_', ' ')
+                    kaliProgress.stage == KaliInstallStage.ERROR -> "ERROR"
+                    kaliStatus.archiveVerified -> "VERIFIED"
+                    else -> "STAGED"
+                }
+                val pillColor = when {
+                    kaliStatus.rootfsInstalled || kaliStatus.archiveVerified -> GatePass
+                    isKaliActive -> ElectricCyan
+                    kaliProgress.stage == KaliInstallStage.ERROR -> GateFail
+                    else -> GateWarn
+                }
+
                 GlassCard {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Default.Terminal, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Kali Linux ARM64 proot", style = MaterialTheme.typography.titleMedium, color = IceWhite)
+                            Text("Kali ARM64 Full Rootfs (~1.5 GB)", style = MaterialTheme.typography.titleMedium, color = IceWhite)
                         }
-                        StatusPill(
-                            text = if (kaliStatus.rootfsInstalled) "INSTALLED" else "STAGED",
-                            color = if (kaliStatus.rootfsInstalled) GatePass else GateWarn,
-                        )
+                        StatusPill(text = pillText, color = pillColor)
                     }
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        "Prepares rootfs/kali-arm64 and the shared apocrypha_verifier socket workspace.",
+                        "Resumable download of official Kali Rolling full arm64 rootfs with SHA-256 verification and apocrypha-verifierd provisioning (symengine, capstone, unicorn, mpfr, z3, sympy).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MistGray,
                     )
+                    if (isKaliActive || kaliProgress.stage == KaliInstallStage.ERROR || kaliProgress.stage == KaliInstallStage.COMPLETED || kaliStatus.partialBytes > 0L) {
+                        Spacer(Modifier.height(8.dp))
+                        if (isKaliActive) {
+                            if (kaliProgress.fraction > 0f && kaliProgress.stage in listOf(KaliInstallStage.DOWNLOADING, KaliInstallStage.VERIFYING_SHA256)) {
+                                LinearProgressIndicator(
+                                    progress = { kaliProgress.fraction },
+                                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)).testTag("wizard_kali_progress_bar"),
+                                    color = ElectricCyan,
+                                    trackColor = GlassElevated,
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)).testTag("wizard_kali_progress_bar"),
+                                    color = ElectricCyan,
+                                    trackColor = GlassElevated,
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        Text(
+                            text = kaliProgress.message,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when (kaliProgress.stage) {
+                                KaliInstallStage.ERROR -> GateFail
+                                KaliInstallStage.COMPLETED -> GatePass
+                                else -> ElectricCyan
+                            },
+                        )
+                        val verifiedHash = kaliProgress.verifiedSha256
+                        if (!verifiedHash.isNullOrBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "SHA-256: ${verifiedHash.take(16)}…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GatePass,
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = onStageKali,
-                        border = BorderStroke(1.dp, CyanHairlineStrong),
-                        modifier = Modifier.fillMaxWidth().testTag("wizard_kali_btn"),
-                    ) {
-                        Text("Prepare Kali Bootstrap Script", color = ElectricCyan)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (isKaliActive) {
+                            OutlinedButton(
+                                onClick = onCancelKaliInstall,
+                                border = BorderStroke(1.dp, GateFail.copy(alpha = 0.7f)),
+                                modifier = Modifier.weight(1f).testTag("wizard_kali_cancel_btn"),
+                            ) {
+                                Text("Pause / Cancel", color = GateFail)
+                            }
+                        } else {
+                            Button(
+                                onClick = onInstallFullKali,
+                                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = OledBlack),
+                                modifier = Modifier.weight(1f).testTag("wizard_kali_download_btn"),
+                            ) {
+                                Text(
+                                    text = if (kaliStatus.partialBytes > 0L || kaliProgress.stage == KaliInstallStage.ERROR) "Resume Rootfs" else "Download Full",
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onStageKali,
+                            border = BorderStroke(1.dp, CyanHairlineStrong),
+                            modifier = Modifier.testTag("wizard_kali_btn"),
+                        ) {
+                            Text("Stage", color = ElectricCyan)
+                        }
                     }
                 }
             }
