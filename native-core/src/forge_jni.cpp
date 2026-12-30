@@ -194,14 +194,14 @@ extern "C" int forge_llama_generate(const char* prompt_utf8,
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeVersion(JNIEnv* env, jobject /*thiz*/) {
-#if defined(FORGE_HAS_LLAMA) && defined(FORGE_HAS_LIBARCHIVE)
-    return env->NewStringUTF("iridium-core 1.1 (arm64-v8a c++20 + llama.cpp + libarchive)");
+#if defined(FORGE_HAS_LLAMA) && defined(FORGE_HAS_LZMA)
+    return env->NewStringUTF("iridium-core 1.2 (arm64-v8a c++20 + llama.cpp + liblzma)");
 #elif defined(FORGE_HAS_LLAMA)
-    return env->NewStringUTF("iridium-core 1.1 (arm64-v8a c++20 + llama.cpp)");
-#elif defined(FORGE_HAS_LIBARCHIVE)
-    return env->NewStringUTF("iridium-core 1.1 (arm64-v8a c++20 + libarchive)");
+    return env->NewStringUTF("iridium-core 1.2 (arm64-v8a c++20 + llama.cpp)");
+#elif defined(FORGE_HAS_LZMA)
+    return env->NewStringUTF("iridium-core 1.2 (arm64-v8a c++20 + liblzma)");
 #else
-    return env->NewStringUTF("iridium-core 1.1 (arm64-v8a c++20)");
+    return env->NewStringUTF("iridium-core 1.2 (arm64-v8a c++20)");
 #endif
 }
 

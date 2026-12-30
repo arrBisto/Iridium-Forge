@@ -9,7 +9,7 @@ add_library(iridium_forge SHARED
     src/voice_engine.cpp
     src/adblock_scraper.cpp
     src/proot_supervisor.cpp
-    src/archive_extractor.cpp
+    src/tar_xz_extractor.cpp
 )
 
 target_compile_options(iridium_forge
@@ -55,15 +55,12 @@ elseif(TARGET xxhash)
     target_compile_definitions(iridium_forge PRIVATE FORGE_HAS_XXHASH=1)
 endif()
 
-if(TARGET archive_static)
-    target_link_libraries(iridium_forge PRIVATE archive_static)
-    if(TARGET liblzma)
-        target_link_libraries(iridium_forge PRIVATE liblzma)
+if(TARGET liblzma)
+    target_link_libraries(iridium_forge PRIVATE liblzma)
+    if(DEFINED xz_SOURCE_DIR)
+        target_include_directories(iridium_forge PRIVATE "${xz_SOURCE_DIR}/src/liblzma/api")
     endif()
-    target_compile_definitions(iridium_forge PRIVATE
-        FORGE_HAS_LIBARCHIVE=1
-        LIBARCHIVE_STATIC=1
-    )
+    target_compile_definitions(iridium_forge PRIVATE FORGE_HAS_LZMA=1)
 endif()
 
 if(TARGET llama)
