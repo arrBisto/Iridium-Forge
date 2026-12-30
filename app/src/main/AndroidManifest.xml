@@ -37,7 +37,7 @@
         </activity>
 
         <service
-            android:name="com.arrbisto.iridiumforge.core.SkyDiveAccessibilityService"
+            android:name="com.arrbisto.iridiumforge.core.AgenticAccessibilityService"
             android:exported="true"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
@@ -46,7 +46,7 @@
             </intent-filter>
             <meta-data
                 android:name="android.accessibilityservice"
-                android:resource="@xml/skydive_accessibility_config" />
+                android:resource="@xml/agentic_accessibility_config" />
         </service>
     </application>
 

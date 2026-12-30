@@ -15,9 +15,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,10 +47,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.arrbisto.iridiumforge.core.SkyDiveAccessibilityService
+import com.arrbisto.iridiumforge.core.AgenticAccessibilityService
 import com.arrbisto.iridiumforge.ui.ForgeTab
 import com.arrbisto.iridiumforge.ui.ForgeViewModel
 import com.arrbisto.iridiumforge.ui.components.FrostedBottomNavBar
@@ -103,7 +107,7 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
     val installedApps by vm.installedApps.collectAsStateWithLifecycle()
     val showAppsSheet by vm.showInstalledAppsSheet.collectAsStateWithLifecycle()
     val discoveredModels by vm.discoveredModels.collectAsStateWithLifecycle()
-    val skyDiveSnapshot by SkyDiveAccessibilityService.snapshot.collectAsStateWithLifecycle()
+    val agenticSnapshot by AgenticAccessibilityService.snapshot.collectAsStateWithLifecycle()
 
     val isSpeaking by vm.voiceController.isSpeaking.collectAsStateWithLifecycle()
     val isListening by vm.voiceController.isListening.collectAsStateWithLifecycle()
@@ -150,7 +154,7 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
             settings = settings,
             kaliStatus = kaliStatus,
             discoveredModels = discoveredModels,
-            skyDiveEnabled = vm.isSkyDiveEnabled(),
+            agenticEnabled = vm.isAgenticEnabled(),
             onPickModelsFolder = { modelsFolderPicker.launch(null) },
             onPickExportFolder = { exportFolderPicker.launch(null) },
             onScanModels = vm::scanDeviceModels,
@@ -164,8 +168,11 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
         return
     }
 
+    val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
     Scaffold(
         containerColor = OledBlack,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             FrostedTopBar(
@@ -180,17 +187,23 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
             )
         },
         bottomBar = {
-            FrostedBottomNavBar(
-                currentTab = currentTab,
-                onSelectTab = vm::selectTab,
-            )
+            if (!isImeVisible) {
+                FrostedBottomNavBar(
+                    currentTab = currentTab,
+                    onSelectTab = vm::selectTab,
+                )
+            }
         },
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(OledBlack)
-                .padding(innerPadding),
+                .padding(
+                    top = innerPadding.calculateTopPadding(),
+                    bottom = if (isImeVisible) 0.dp else innerPadding.calculateBottomPadding(),
+                )
+                .imePadding(),
         ) {
             when (currentTab) {
                 ForgeTab.FORGE -> ForgeScreen(
@@ -282,8 +295,8 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
                     settings = settings,
                     vaultEntries = vaultEntries,
                     voiceProfiles = vm.voiceController.profiles,
-                    skyDiveSnapshot = skyDiveSnapshot,
-                    skyDiveEnabled = vm.isSkyDiveEnabled(),
+                    agenticSnapshot = agenticSnapshot,
+                    agenticEnabled = vm.isAgenticEnabled(),
                     onAddSecret = vm::saveVaultSecret,
                     onDeleteSecret = vm::deleteVaultSecret,
                     onUpdateRouterMode = { mode -> vm.viewModelScopeLaunch { vm.settingsStore.setRouterMode(mode) } },
@@ -298,13 +311,13 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
                     onToggleAdBlock = { v -> vm.viewModelScopeLaunch { vm.settingsStore.setAdBlockEnabled(v) } },
                     onSelectVoice = { id -> vm.viewModelScopeLaunch { vm.settingsStore.setActiveVoice(id) } },
                     onPreviewVoice = vm.voiceController::speak,
-                    onToggleSkyDiveOverlay = { v -> vm.viewModelScopeLaunch { vm.settingsStore.setSkyDiveOverlay(v) } },
+                    onToggleAgenticOverlay = { v -> vm.viewModelScopeLaunch { vm.settingsStore.setAgenticOverlay(v) } },
                     onReopenOnboarding = vm::reopenOnboarding,
                 )
             }
 
-            // Floating SkyDive status pill
-            if (settings.skyDiveOverlayActive) {
+            // Floating Agentic status pill
+            if (settings.agenticOverlayActive) {
                 Surface(
                     color = GlassElevated,
                     shape = RoundedCornerShape(50),
@@ -319,7 +332,7 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
                     ) {
                         Icon(Icons.Default.AccessibilityNew, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("SkyDive", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+                        Text("Agentic", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
                     }
                 }
             }

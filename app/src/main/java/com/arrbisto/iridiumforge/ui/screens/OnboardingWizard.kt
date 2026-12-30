@@ -66,7 +66,7 @@ fun OnboardingWizard(
     settings: ForgeSettings,
     kaliStatus: KaliEnvironmentStatus,
     discoveredModels: List<String>,
-    skyDiveEnabled: Boolean,
+    agenticEnabled: Boolean,
     onPickModelsFolder: () -> Unit,
     onPickExportFolder: () -> Unit,
     onScanModels: () -> Unit,
@@ -195,11 +195,11 @@ fun OnboardingWizard(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.AccessibilityNew, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("SkyDive Agent & Overlay", style = MaterialTheme.typography.titleMedium, color = IceWhite)
+                            Text("Agentic Agent & Overlay", style = MaterialTheme.typography.titleMedium, color = IceWhite)
                         }
                         StatusPill(
-                            text = if (skyDiveEnabled && hasOverlay) "READY" else "OPTIONAL",
-                            color = if (skyDiveEnabled && hasOverlay) GatePass else GateWarn,
+                            text = if (agenticEnabled && hasOverlay) "READY" else "OPTIONAL",
+                            color = if (agenticEnabled && hasOverlay) GatePass else GateWarn,
                         )
                     }
                     Text(
@@ -214,7 +214,7 @@ fun OnboardingWizard(
                             border = BorderStroke(1.dp, CyanHairlineStrong),
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text(if (skyDiveEnabled) "Service ON" else "Accessibility", color = ElectricCyan)
+                            Text(if (agenticEnabled) "Service ON" else "Accessibility", color = ElectricCyan)
                         }
                         OutlinedButton(
                             onClick = {

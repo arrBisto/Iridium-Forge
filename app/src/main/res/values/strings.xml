@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Iridium Forge</string>
-    <string name="skydive_accessibility_description">Allows Iridium Forge to inspect screen structure and execute user-requested multi-step navigation workflows across screens when enabled.</string>
+    <string name="agentic_accessibility_description">Allows Iridium Forge to inspect screen structure and execute user-requested multi-step navigation workflows across screens when enabled.</string>
     <string name="import_dropdown_label">Import</string>
     <string name="nav_forge">Forge</string>
     <string name="nav_chat">Chat</string>

@@ -15,7 +15,7 @@ import com.arrbisto.iridiumforge.core.KaliEnvironmentStatus
 import com.arrbisto.iridiumforge.core.KaliProotManager
 import com.arrbisto.iridiumforge.core.KeystoreVaultManager
 import com.arrbisto.iridiumforge.core.SettingsStore
-import com.arrbisto.iridiumforge.core.SkyDiveAccessibilityService
+import com.arrbisto.iridiumforge.core.AgenticAccessibilityService
 import com.arrbisto.iridiumforge.core.VoiceEngineController
 import com.arrbisto.iridiumforge.core.ZeroCopyInspector
 import com.arrbisto.iridiumforge.data.local.ChatMessageEntity
@@ -69,7 +69,7 @@ enum class ForgeTab(val route: String, val label: String, val description: Strin
     SYSTEM(
         "system",
         "System",
-        "Manage encrypted API keys, AI models, Kokoro voices, SkyDive, and telemetry.",
+        "Manage encrypted API keys, AI models, Kokoro voices, Agentic, and telemetry.",
     ),
 }
 
@@ -504,7 +504,7 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun isSkyDiveEnabled(): Boolean = SkyDiveAccessibilityService.isServiceEnabled(getApplication())
+    fun isAgenticEnabled(): Boolean = AgenticAccessibilityService.isServiceEnabled(getApplication())
 
     fun completeOnboarding() {
         viewModelScope.launch {

@@ -22,7 +22,7 @@ data class ForgeSettings(
     val speculativeDraftEnabled: Boolean = true,
     val openClPrefillEnabled: Boolean = true,
     val adBlockEnabled: Boolean = true,
-    val skyDiveOverlayActive: Boolean = false,
+    val agenticOverlayActive: Boolean = false,
 )
 
 class SettingsStore(private val context: Context) {
@@ -52,7 +52,7 @@ class SettingsStore(private val context: Context) {
             speculativeDraftEnabled = p[keySpec] ?: true,
             openClPrefillEnabled = p[keyOpenCl] ?: true,
             adBlockEnabled = p[keyAdBlock] ?: true,
-            skyDiveOverlayActive = p[keyOverlay] ?: false,
+            agenticOverlayActive = p[keyOverlay] ?: false,
         )
     }
 
@@ -64,7 +64,7 @@ class SettingsStore(private val context: Context) {
     suspend fun setSpeculativeDraft(enabled: Boolean) = updateBool(keySpec, enabled)
     suspend fun setOpenClPrefill(enabled: Boolean) = updateBool(keyOpenCl, enabled)
     suspend fun setAdBlockEnabled(enabled: Boolean) = updateBool(keyAdBlock, enabled)
-    suspend fun setSkyDiveOverlay(active: Boolean) = updateBool(keyOverlay, active)
+    suspend fun setAgenticOverlay(active: Boolean) = updateBool(keyOverlay, active)
 
     suspend fun setOnlineConfig(endpoint: String, model: String, alias: String) {
         context.forgePrefs.edit {

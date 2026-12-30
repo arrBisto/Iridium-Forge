@@ -21,7 +21,7 @@ Offline-first polyglot transpiler, binary inspection workbench, and direct-to-si
 |  - AdBlockEngine         (WebView interceptor + AgentShield)      |
 |  - VoiceEngineController (4-profile TTS prosody + duplex STT)     |
 |  - KaliProotManager      (rootfs/kali-arm64 bootstrap & shell)    |
-|  - SkyDiveAccessibility  (user-enabled UI node-tree inspector)    |
+|  - AgenticAccessibility  (user-enabled UI node-tree inspector)    |
 +------------------------------+------------------------------------+
                                |  extern "C" / libiridium_forge.so
                                v

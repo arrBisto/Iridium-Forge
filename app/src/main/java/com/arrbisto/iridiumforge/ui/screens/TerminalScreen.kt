@@ -6,13 +6,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -90,7 +91,6 @@ private val autocompleteCommands = listOf(
     "sympy",
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TerminalScreen(
     status: KaliEnvironmentStatus,
@@ -179,8 +179,11 @@ fun TerminalScreen(
         }
     }
 
-    LaunchedEffect(entries.size) {
+    val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
+    LaunchedEffect(entries.size, isImeVisible, showHotkeys) {
         if (entries.isNotEmpty()) {
+            kotlinx.coroutines.delay(90)
             listState.animateScrollToItem(entries.lastIndex)
         }
     }
@@ -192,82 +195,86 @@ fun TerminalScreen(
             .padding(horizontal = 12.dp),
     ) {
         Spacer(Modifier.height(6.dp))
-        GlassCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Kali ARM64 proot Co-Processor", style = MaterialTheme.typography.titleSmall, color = IceWhite)
-                    Text(
-                        text = if (status.rootfsInstalled) "Rootfs active at ${status.rootfsPath}" else "Bootstrap script staged — ready for rootfs install.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MistGray,
-                    )
+        AnimatedVisibility(visible = !isImeVisible && !showHotkeys) {
+            Column {
+                GlassCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Kali ARM64 proot Co-Processor", style = MaterialTheme.typography.titleSmall, color = IceWhite)
+                            Text(
+                                text = if (status.rootfsInstalled) "Rootfs active at ${status.rootfsPath}" else "Bootstrap script staged — ready for rootfs install.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MistGray,
+                            )
+                        }
+                        StatusPill(
+                            text = if (status.rootfsInstalled) "ACTIVE" else "STAGED",
+                            color = if (status.rootfsInstalled) GatePass else GateWarn,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { onRunCommand("forge-bootstrap") },
+                            border = BorderStroke(1.dp, CyanHairlineStrong),
+                            modifier = Modifier.testTag("terminal_bootstrap_btn"),
+                        ) {
+                            Icon(Icons.Default.Build, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Run Bootstrap", color = ElectricCyan, style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = onRefreshStatus,
+                            border = BorderStroke(1.dp, CyanHairline),
+                            modifier = Modifier.testTag("terminal_refresh_btn"),
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, tint = MistGray, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Refresh", color = MistGray, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                 }
-                StatusPill(
-                    text = if (status.rootfsInstalled) "ACTIVE" else "STAGED",
-                    color = if (status.rootfsInstalled) GatePass else GateWarn,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { onRunCommand("forge-bootstrap") },
-                    border = BorderStroke(1.dp, CyanHairlineStrong),
-                    modifier = Modifier.testTag("terminal_bootstrap_btn"),
-                ) {
-                    Icon(Icons.Default.Build, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Run Bootstrap", color = ElectricCyan, style = MaterialTheme.typography.labelMedium)
-                }
-                OutlinedButton(
-                    onClick = onRefreshStatus,
-                    border = BorderStroke(1.dp, CyanHairline),
-                    modifier = Modifier.testTag("terminal_refresh_btn"),
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, tint = MistGray, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Refresh", color = MistGray, style = MaterialTheme.typography.labelMedium)
-                }
-            }
-        }
 
-        Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(8.dp))
 
-        // Quick command pills
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            listOf(
-                "forge-status",
-                "uname -a",
-                "ls -la",
-                "r2 -v",
-                "apktool",
-                "jadx",
-                "z3",
-                "unicorn",
-                "clear",
-            ).forEach { quick ->
-                Surface(
-                    onClick = { onRunCommand(quick) },
-                    color = GlassDarkCyan,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, CyanHairline),
-                    modifier = Modifier.testTag("term_quick_$quick"),
+                // Quick command pills
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = quick,
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 11.sp,
-                        color = ElectricCyan,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                    )
+                    listOf(
+                        "forge-status",
+                        "uname -a",
+                        "ls -la",
+                        "r2 -v",
+                        "apktool",
+                        "jadx",
+                        "z3",
+                        "unicorn",
+                        "clear",
+                    ).forEach { quick ->
+                        Surface(
+                            onClick = { onRunCommand(quick) },
+                            color = GlassDarkCyan,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, CyanHairline),
+                            modifier = Modifier.testTag("term_quick_$quick"),
+                        ) {
+                            Text(
+                                text = quick,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.sp,
+                                color = ElectricCyan,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -317,7 +324,7 @@ fun TerminalScreen(
 
         Spacer(Modifier.height(6.dp))
 
-        // Expandable Linux Hotkeys Drawer opened by the '+' button
+        // Compact horizontal Linux Hotkeys Drawer opened by the '+' button
         AnimatedVisibility(visible = showHotkeys) {
             Surface(
                 color = GlassElevated,
@@ -328,10 +335,11 @@ fun TerminalScreen(
                     .padding(bottom = 6.dp)
                     .testTag("terminal_hotkeys_panel"),
             ) {
-                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // Navigation Arrow row
+                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -359,15 +367,16 @@ fun TerminalScreen(
                             tag = "hotkey_right",
                             onClick = { moveCursorBy(1) },
                         )
-                        Spacer(Modifier.weight(1f))
                         HotkeyChip("Tab", "hotkey_tab", onClick = ::handleTabComplete)
                         HotkeyChip("Esc", "hotkey_esc") { cmdField = TextFieldValue("") }
                     }
 
-                    // Ctrl shortcuts + common shell symbols
-                    FlowRow(
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         HotkeyChip("Ctrl+C", "hotkey_ctrl_c", accent = GateFail) {
                             val aborted = cmdField.text

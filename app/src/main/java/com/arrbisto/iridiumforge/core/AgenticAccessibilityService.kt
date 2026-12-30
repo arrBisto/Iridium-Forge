@@ -10,20 +10,20 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-data class SkyDiveSnapshot(
+data class AgenticSnapshot(
     val isConnected: Boolean = false,
     val lastPackage: String = "",
     val lastNodeCount: Int = 0,
-    val lastSummary: String = "SkyDive idle. Enable Accessibility Service to inspect UI trees.",
+    val lastSummary: String = "Agentic idle. Enable Accessibility Service to inspect UI trees.",
 )
 
-class SkyDiveAccessibilityService : AccessibilityService() {
+class AgenticAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         _snapshot.value = _snapshot.value.copy(
             isConnected = true,
-            lastSummary = "SkyDive connected and ready for user-requested navigation.",
+            lastSummary = "Agentic connected and ready for user-requested navigation.",
         )
     }
 
@@ -32,7 +32,7 @@ class SkyDiveAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow
         val count = if (root != null) countNodes(root, 0, 80) else 0
         if (pkg.isNotBlank()) {
-            _snapshot.value = SkyDiveSnapshot(
+            _snapshot.value = AgenticSnapshot(
                 isConnected = true,
                 lastPackage = pkg,
                 lastNodeCount = count,
@@ -42,7 +42,7 @@ class SkyDiveAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        _snapshot.value = _snapshot.value.copy(lastSummary = "SkyDive interrupted by system.")
+        _snapshot.value = _snapshot.value.copy(lastSummary = "Agentic interrupted by system.")
     }
 
     override fun onDestroy() {
@@ -83,14 +83,14 @@ class SkyDiveAccessibilityService : AccessibilityService() {
 
     companion object {
         @Volatile
-        var instance: SkyDiveAccessibilityService? = null
+        var instance: AgenticAccessibilityService? = null
             private set
 
-        private val _snapshot = MutableStateFlow(SkyDiveSnapshot())
-        val snapshot: StateFlow<SkyDiveSnapshot> = _snapshot.asStateFlow()
+        private val _snapshot = MutableStateFlow(AgenticSnapshot())
+        val snapshot: StateFlow<AgenticSnapshot> = _snapshot.asStateFlow()
 
         fun isServiceEnabled(context: Context): Boolean {
-            val expected = "${context.packageName}/${SkyDiveAccessibilityService::class.java.canonicalName}"
+            val expected = "${context.packageName}/${AgenticAccessibilityService::class.java.canonicalName}"
             val enabled = Settings.Secure.getString(
                 context.contentResolver,
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,

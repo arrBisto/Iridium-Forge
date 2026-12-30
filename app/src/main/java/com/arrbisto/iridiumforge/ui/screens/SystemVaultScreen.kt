@@ -52,7 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.arrbisto.iridiumforge.core.ForgeSettings
 import com.arrbisto.iridiumforge.core.IridiumNativeBridge
 import com.arrbisto.iridiumforge.core.KeystoreVaultManager
-import com.arrbisto.iridiumforge.core.SkyDiveSnapshot
+import com.arrbisto.iridiumforge.core.AgenticSnapshot
 import com.arrbisto.iridiumforge.core.VoiceProfile
 import com.arrbisto.iridiumforge.data.local.VaultEntryMeta
 import com.arrbisto.iridiumforge.ui.components.GlassCard
@@ -66,15 +66,15 @@ import com.example.ui.theme.IceWhite
 import com.example.ui.theme.MistGray
 import com.example.ui.theme.OledBlack
 
-private enum class SystemSubPage { HOME, VAULT, AI_ROUTER, VOICE, SKYDIVE, TELEMETRY }
+private enum class SystemSubPage { HOME, VAULT, AI_ROUTER, VOICE, AGENTIC, TELEMETRY }
 
 @Composable
 fun SystemVaultScreen(
     settings: ForgeSettings,
     vaultEntries: List<VaultEntryMeta>,
     voiceProfiles: List<VoiceProfile>,
-    skyDiveSnapshot: SkyDiveSnapshot,
-    skyDiveEnabled: Boolean,
+    agenticSnapshot: AgenticSnapshot,
+    agenticEnabled: Boolean,
     onAddSecret: (String, String, String, String) -> Unit,
     onDeleteSecret: (String) -> Unit,
     onUpdateRouterMode: (String) -> Unit,
@@ -84,7 +84,7 @@ fun SystemVaultScreen(
     onToggleAdBlock: (Boolean) -> Unit,
     onSelectVoice: (String) -> Unit,
     onPreviewVoice: (String) -> Unit,
-    onToggleSkyDiveOverlay: (Boolean) -> Unit,
+    onToggleAgenticOverlay: (Boolean) -> Unit,
     onReopenOnboarding: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -255,9 +255,9 @@ fun SystemVaultScreen(
             }
         }
 
-        SystemSubPage.SKYDIVE -> {
+        SystemSubPage.AGENTIC -> {
             SubScreenScaffold(
-                title = "SkyDive Accessibility Agent",
+                title = "Agentic Accessibility Agent",
                 subtitle = "Inspect UI node trees and run user-requested multi-step navigation flows.",
                 onBack = { subPage = SystemSubPage.HOME },
             ) {
@@ -269,12 +269,12 @@ fun SystemVaultScreen(
                     ) {
                         Text("Accessibility Service", style = MaterialTheme.typography.titleSmall, color = IceWhite)
                         StatusPill(
-                            text = if (skyDiveEnabled) "ENABLED" else "OFF",
-                            color = if (skyDiveEnabled) GatePass else GateWarn,
+                            text = if (agenticEnabled) "ENABLED" else "OFF",
+                            color = if (agenticEnabled) GatePass else GateWarn,
                         )
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text(skyDiveSnapshot.lastSummary, style = MaterialTheme.typography.bodySmall, color = MistGray)
+                    Text(agenticSnapshot.lastSummary, style = MaterialTheme.typography.bodySmall, color = MistGray)
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
@@ -287,7 +287,7 @@ fun SystemVaultScreen(
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    ToggleRow("Show Floating Status Pill", settings.skyDiveOverlayActive, onToggleSkyDiveOverlay)
+                    ToggleRow("Show Floating Status Pill", settings.agenticOverlayActive, onToggleAgenticOverlay)
                     Spacer(Modifier.height(6.dp))
                     OutlinedButton(
                         onClick = {
@@ -367,11 +367,11 @@ fun SystemVaultScreen(
                 item {
                     DrilldownMenuCard(
                         icon = Icons.Default.AccessibilityNew,
-                        title = "SkyDive Accessibility Agent",
+                        title = "Agentic Accessibility Agent",
                         subtitle = "Enable node-tree inspection and floating overlay status controls.",
-                        badge = if (skyDiveEnabled) "ON" else "OFF",
-                        tag = "sys_open_skydive",
-                        onClick = { subPage = SystemSubPage.SKYDIVE },
+                        badge = if (agenticEnabled) "ON" else "OFF",
+                        tag = "sys_open_agentic",
+                        onClick = { subPage = SystemSubPage.AGENTIC },
                     )
                 }
                 item {
