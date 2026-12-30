@@ -533,6 +533,10 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
     fun runTerminalCommand(cmd: String) {
         val clean = cmd.trim()
         if (clean.isEmpty()) return
+        if (clean == "forge-bootstrap" || clean == "forge-bootstrap install" || clean == "forge-bootstrap extract") {
+            runKaliBootstrap(clean)
+            return
+        }
         viewModelScope.launch {
             val res = kaliManager.runCommand(clean)
             if (res.output == "__CLEAR__") {
@@ -547,6 +551,69 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             _kaliStatus.value = kaliManager.status()
+        }
+    }
+
+    fun runKaliBootstrap(commandLabel: String = "forge-bootstrap install") {
+        if (kaliInstallJob?.isActive == true) {
+            emitToast("Kali bootstrap already running")
+            return
+        }
+        kaliInstallJob = viewModelScope.launch {
+            try {
+                val res = kaliManager.runCommand(
+                    rawCommand = commandLabel,
+                    onProgress = { progress ->
+                        _kaliInstallProgress.value = progress
+                    },
+                    onLogLine = { line ->
+                        viewModelScope.launch {
+                            repo.addTerminalEntry(
+                                TerminalEntry(
+                                    command = "libarchive",
+                                    output = line,
+                                    exitCode = 0,
+                                ),
+                            )
+                        }
+                    },
+                )
+                repo.addTerminalEntry(
+                    TerminalEntry(
+                        command = commandLabel,
+                        output = res.output,
+                        exitCode = res.exitCode,
+                    ),
+                )
+                val updated = kaliManager.status()
+                _kaliStatus.value = updated
+                emitToast(
+                    if (updated.rootfsInstalled) "Kali ARM64 rootfs ACTIVE"
+                    else if (res.exitCode == 0) "Kali bootstrap complete"
+                    else "Kali bootstrap error: ${res.output.take(80)}",
+                )
+            } catch (_: CancellationException) {
+                _kaliInstallProgress.value = KaliInstallProgress(
+                    stage = KaliInstallStage.IDLE,
+                    message = "Kali bootstrap paused.",
+                )
+                _kaliStatus.value = kaliManager.status()
+            }
+        }
+    }
+
+    fun stageOrExtractKali() {
+        val st = kaliManager.ensureDirectoriesAndBootstrap()
+        _kaliStatus.value = st
+        if (st.archiveBytes > 0L && !st.rootfsInstalled) {
+            runKaliBootstrap("forge-bootstrap extract")
+            emitToast("Extracting cached Kali .tar.xz via native libarchive…")
+        } else {
+            runTerminalCommand("forge-bootstrap status")
+            emitToast(
+                if (st.rootfsInstalled) "Kali ARM64 rootfs already ACTIVE"
+                else "Kali bootstrap script staged in app files",
+            )
         }
     }
 
@@ -663,25 +730,46 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
         useOpenCl: Boolean,
         silent: Boolean,
     ) = withContext(Dispatchers.IO) {
-        val gpuLayers = if (useOpenCl) 32 else 0
+        val hasGpu = IridiumNativeBridge.hasGpuBackend()
+        val gpuLayers = if (useOpenCl && hasGpu) 32 else 0
         val app = getApplication<Application>()
         val uri = Uri.parse(primary.uriString)
-        val rc = runCatching {
-            val pfd = if (uri.scheme == "file" && uri.path != null) {
-                ParcelFileDescriptor.open(File(uri.path!!), ParcelFileDescriptor.MODE_READ_ONLY)
-            } else {
-                app.contentResolver.openFileDescriptor(uri, "r")
-            }
-            pfd?.use { descriptor ->
-                IridiumNativeBridge.loadLlamaModelFd(descriptor.fd, nCtx = 2048, nThreads = 4, nGpuLayers = gpuLayers)
-            } ?: -2
-        }.getOrElse { -3 }
+        var loadSource = "direct"
+        var rc = -2
+
+        // 1. Prefer real filesystem path (/storage/emulated/0/...) so llama.cpp can mmap natively
+        val directPath = GgufModelScanner.resolveRealPath(app, uri)
+        if (!directPath.isNullOrBlank()) {
+            rc = IridiumNativeBridge.loadLlamaModel(directPath, nCtx = 2048, nThreads = 4, nGpuLayers = gpuLayers)
+        }
+
+        // 2. Fallback to detached SAF ParcelFileDescriptor (/proc/self/fd/<fd>) on secondary volumes
+        if (rc != 0) {
+            loadSource = "fd"
+            rc = runCatching {
+                val pfd = if (uri.scheme == "file" && uri.path != null) {
+                    ParcelFileDescriptor.open(File(uri.path!!), ParcelFileDescriptor.MODE_READ_ONLY)
+                } else {
+                    app.contentResolver.openFileDescriptor(uri, "r")
+                }
+                if (pfd != null) {
+                    val detachedFd = pfd.detachFd()
+                    IridiumNativeBridge.loadLlamaModelFd(detachedFd, nCtx = 2048, nThreads = 4, nGpuLayers = gpuLayers)
+                } else {
+                    -2
+                }
+            }.getOrElse { -3 }
+        }
 
         val baseStatus = IridiumNativeBridge.llamaStatus()
         val draftNote = if (draft != null) " · draft: ${draft.name}" else ""
-        _llamaStatus.value = if (rc == 0) "${primary.name} ($baseStatus)$draftNote" else "$baseStatus (${primary.name})"
+        _llamaStatus.value = if (rc == 0) {
+            "${primary.name} ($baseStatus, via $loadSource)$draftNote"
+        } else {
+            "$baseStatus (${primary.name})"
+        }
         if (!silent) {
-            emitToast(if (rc == 0) "Loaded ${primary.name}" else _llamaStatus.value)
+            emitToast(if (rc == 0) "Loaded ${primary.name} ($loadSource)" else _llamaStatus.value)
         }
     }
 

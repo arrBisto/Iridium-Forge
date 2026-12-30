@@ -100,7 +100,11 @@ verify_sha256() {
 extract_archive() {
     ARCHIVE_FILE="$1"
     if ! command -v tar >/dev/null 2>&1; then
-        echo "[forge-proot] tar binary unavailable in this shell."
+        echo "[forge-proot] tar binary unavailable in this shell — use native libarchive via Run Bootstrap."
+        return 1
+    fi
+    if ! command -v xz >/dev/null 2>&1; then
+        echo "[forge-proot] External 'xz' binary not installed; Iridium Forge extracts .tar.xz via native libarchive (libiridium_forge.so)."
         return 1
     fi
     echo "[forge-proot] Extracting $ARCHIVE_FILE into $ROOTFS_DIR..."

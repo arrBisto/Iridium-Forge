@@ -164,11 +164,7 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
             onPickModelsFolder = { modelsFolderPicker.launch(null) },
             onPickExportFolder = { exportFolderPicker.launch(null) },
             onScanModels = vm::scanDeviceModels,
-            onStageKali = {
-                vm.refreshKaliStatus()
-                vm.runTerminalCommand("forge-bootstrap")
-                vm.emitToast("Kali bootstrap script staged in app files")
-            },
+            onStageKali = vm::stageOrExtractKali,
             onInstallFullKali = vm::startFullKaliInstall,
             onCancelKaliInstall = vm::cancelKaliInstall,
             onFinish = vm::completeOnboarding,
@@ -296,6 +292,7 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
                     status = kaliStatus,
                     entries = terminalEntries,
                     onRunCommand = vm::runTerminalCommand,
+                    onRunBootstrap = { vm.runKaliBootstrap("forge-bootstrap install") },
                     onRefreshStatus = vm::refreshKaliStatus,
                 )
 

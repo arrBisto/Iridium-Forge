@@ -37,6 +37,12 @@ typedef struct ForgeBinaryProbe {
     uint64_t xxh3_high;
 } ForgeBinaryProbe;
 
+typedef void (*ForgeExtractProgressCb)(
+    int64_t files_done,
+    int64_t bytes_done,
+    const char* current_entry,
+    void* user_data);
+
 int forge_runtime_init(const char* files_dir, const char* cache_dir);
 void forge_runtime_shutdown(void);
 int forge_ingest_fd(int fd, uint64_t byte_len, ForgeBinaryProbe* out_probe);
@@ -47,12 +53,19 @@ int forge_proot_status(const char* rootfs_path);
 int forge_voice_select(const char* voice_id);
 int forge_llama_load_model(const char* model_path, int n_ctx, int n_threads, int n_gpu_layers);
 void forge_llama_unload_model(void);
+int forge_llama_is_loaded(void);
+int forge_llama_has_gpu_backend(void);
 const char* forge_llama_status(void);
 int forge_llama_generate(const char* prompt_utf8,
                          const char* grammar_gbnf,
                          int max_tokens,
                          char* out_buf,
                          size_t out_cap);
+int forge_extract_tar_xz(const char* archive_path,
+                         const char* dest_dir,
+                         ForgeExtractProgressCb progress_cb,
+                         void* user_data);
+const char* forge_extract_last_error(void);
 
 #ifdef __cplusplus
 }

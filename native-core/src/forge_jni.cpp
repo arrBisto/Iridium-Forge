@@ -170,6 +170,14 @@ extern "C" void forge_llama_unload_model(void) {
     g_llama_runtime.unload_model();
 }
 
+extern "C" int forge_llama_is_loaded(void) {
+    return g_llama_runtime.is_loaded() ? 1 : 0;
+}
+
+extern "C" int forge_llama_has_gpu_backend(void) {
+    return g_llama_runtime.has_gpu_backend() ? 1 : 0;
+}
+
 extern "C" const char* forge_llama_status(void) {
     return g_llama_runtime.status_text().data();
 }
@@ -186,10 +194,14 @@ extern "C" int forge_llama_generate(const char* prompt_utf8,
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeVersion(JNIEnv* env, jobject /*thiz*/) {
-#if defined(FORGE_HAS_LLAMA)
-    return env->NewStringUTF("iridium-core 1.0 (arm64-v8a c++20 + llama.cpp)");
+#if defined(FORGE_HAS_LLAMA) && defined(FORGE_HAS_LIBARCHIVE)
+    return env->NewStringUTF("iridium-core 1.1 (arm64-v8a c++20 + llama.cpp + libarchive)");
+#elif defined(FORGE_HAS_LLAMA)
+    return env->NewStringUTF("iridium-core 1.1 (arm64-v8a c++20 + llama.cpp)");
+#elif defined(FORGE_HAS_LIBARCHIVE)
+    return env->NewStringUTF("iridium-core 1.1 (arm64-v8a c++20 + libarchive)");
 #else
-    return env->NewStringUTF("iridium-core 1.0 (arm64-v8a c++20)");
+    return env->NewStringUTF("iridium-core 1.1 (arm64-v8a c++20)");
 #endif
 }
 
@@ -281,20 +293,29 @@ Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeLoadLlamaModel(
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeLoadModelFd(
-    JNIEnv* /*env*/, jobject /*thiz*/, jint fd, jint n_ctx, jint n_threads, jint n_gpu_layers) {
-    if (fd < 0) return -1;
-    int dup_fd = dup(fd);
-    if (dup_fd < 0) return -2;
+    JNIEnv* /*env*/, jobject /*thiz*/, jint detached_fd, jint n_ctx, jint n_threads, jint n_gpu_layers) {
+    if (detached_fd < 0) return -1;
     char fd_path[64];
-    std::snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", dup_fd);
+    std::snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", detached_fd);
     int rc = forge_llama_load_model(fd_path, n_ctx, n_threads, n_gpu_layers);
-    close(dup_fd);
+    // Takes ownership of detachFd() from Kotlin; POSIX mmap keeps mapped pages valid after close().
+    close(detached_fd);
     return rc;
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeUnloadLlamaModel(JNIEnv* /*env*/, jobject /*thiz*/) {
     forge_llama_unload_model();
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeIsLlamaLoaded(JNIEnv* /*env*/, jobject /*thiz*/) {
+    return forge_llama_is_loaded() != 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeHasGpuBackend(JNIEnv* /*env*/, jobject /*thiz*/) {
+    return forge_llama_has_gpu_backend() != 0 ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -317,4 +338,70 @@ Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeGenerateLlama(
         return env->NewStringUTF("");
     }
     return env->NewStringUTF(out_buf);
+}
+
+namespace {
+struct JniExtractProgressCtx {
+    JNIEnv* env;
+    jobject listener;
+    jmethodID method_id;
+};
+
+void jni_extract_progress_bridge(int64_t files_done,
+                                 int64_t bytes_done,
+                                 const char* current_entry,
+                                 void* user_data) {
+    auto* ctx = static_cast<JniExtractProgressCtx*>(user_data);
+    if (ctx == nullptr || ctx->env == nullptr || ctx->listener == nullptr || ctx->method_id == nullptr) {
+        return;
+    }
+    jstring jentry = ctx->env->NewStringUTF(current_entry ? current_entry : "");
+    ctx->env->CallVoidMethod(
+        ctx->listener,
+        ctx->method_id,
+        static_cast<jlong>(files_done),
+        static_cast<jlong>(bytes_done),
+        jentry);
+    if (jentry != nullptr) {
+        ctx->env->DeleteLocalRef(jentry);
+    }
+    if (ctx->env->ExceptionCheck()) {
+        ctx->env->ExceptionClear();
+    }
+}
+} // namespace
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeExtractTarXz(
+    JNIEnv* env, jobject /*thiz*/, jstring archive_path, jstring dest_dir, jobject listener) {
+    if (archive_path == nullptr || dest_dir == nullptr) {
+        return -1;
+    }
+    const char* arch = env->GetStringUTFChars(archive_path, nullptr);
+    const char* dest = env->GetStringUTFChars(dest_dir, nullptr);
+
+    JniExtractProgressCtx cb_ctx{env, nullptr, nullptr};
+    ForgeExtractProgressCb cb_ptr = nullptr;
+    if (listener != nullptr) {
+        jclass cls = env->GetObjectClass(listener);
+        if (cls != nullptr) {
+            jmethodID mid = env->GetMethodID(cls, "onProgress", "(JJLjava/lang/String;)V");
+            if (mid != nullptr) {
+                cb_ctx.listener = listener;
+                cb_ctx.method_id = mid;
+                cb_ptr = jni_extract_progress_bridge;
+            }
+            env->DeleteLocalRef(cls);
+        }
+    }
+
+    int rc = forge_extract_tar_xz(arch, dest, cb_ptr, &cb_ctx);
+    env->ReleaseStringUTFChars(archive_path, arch);
+    env->ReleaseStringUTFChars(dest_dir, dest);
+    return rc;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeExtractLastError(JNIEnv* env, jobject /*thiz*/) {
+    return env->NewStringUTF(forge_extract_last_error());
 }

@@ -50,25 +50,39 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
             }
         }
 
-        // Attempt native llama.cpp generation when a local GGUF model is loaded
-        if (settings.routerMode == "Offline" && IridiumNativeBridge.isNativeLoaded) {
+        // Execute live native llama.cpp token generation whenever a local GGUF model is loaded
+        if (settings.routerMode == "Offline" && IridiumNativeBridge.isLlamaModelLoaded()) {
             val contextHint = ragChunks.take(2).joinToString("\n") { "${it.title}: ${it.content.take(180)}" }
-            val llamaPrompt = buildString {
-                appendLine(kernelSystemPrompt)
+            val systemBlock = buildString {
+                append(kernelSystemPrompt)
+                if (contextHint.isNotBlank()) {
+                    append("\n\nRelevant local RAG context:\n")
+                    append(contextHint)
+                }
+            }
+            val userBlock = buildString {
                 if (!attachmentSummary.isNullOrBlank()) appendLine("Attachment: $attachmentSummary")
-                if (contextHint.isNotBlank()) appendLine("Context:\n$contextHint")
-                appendLine("User: $userPrompt")
-                append("Assistant:")
+                append(userPrompt)
+            }
+            val llamaPrompt = buildString {
+                append("<|im_start|>system\n")
+                append(systemBlock)
+                append("<|im_end|>\n<|im_start|>user\n")
+                append(userBlock)
+                append("<|im_end|>\n<|im_start|>assistant\n")
             }
             val nativeReply = IridiumNativeBridge.generateLlama(
                 prompt = llamaPrompt,
                 grammarGbnf = null,
-                maxTokens = 256,
-            )
+                maxTokens = 384,
+            )?.replace("<|im_end|>", "")?.trim()
             if (!nativeReply.isNullOrBlank()) {
                 onPartial(nativeReply)
                 return@withContext nativeReply
             }
+            val errReply = "Loaded GGUF model returned no tokens (${IridiumNativeBridge.llamaStatus()})."
+            onPartial(errReply)
+            return@withContext errReply
         }
 
         // Offline local co-pilot backed by RAG brain + live 6-gate verifier

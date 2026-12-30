@@ -338,17 +338,29 @@ class KaliProotManager(private val context: Context) {
         }
     }
 
-    private suspend fun finalizeExtractAndProvision(
+    suspend fun extractCachedArchiveNative(
         archive: File,
-        archiveName: String,
-        verifiedSha256: String,
-        onProgress: (KaliInstallProgress) -> Unit,
-    ): KaliEnvironmentStatus {
+        onProgress: (KaliInstallProgress) -> Unit = {},
+        onLogLine: (String) -> Unit = {},
+        verifiedSha256: String? = null,
+    ): ShellCommandResult = withContext(Dispatchers.IO) {
+        val archiveName = archive.name
+        if (!IridiumNativeBridge.isNativeLoaded) {
+            val msg = "Native libiridium_forge.so not loaded — cannot run libarchive .tar.xz extractor."
+            onLogLine(msg)
+            return@withContext ShellCommandResult("extract $archiveName", msg, 1)
+        }
+        if (!rootfsDir.exists()) rootfsDir.mkdirs()
+
+        var lastLoggedFiles = 0L
+        var lastFiles = 0L
+        var lastBytes = 0L
+        onLogLine("[libarchive] Extracting $archiveName -> ${rootfsDir.absolutePath}")
         onProgress(
             KaliInstallProgress(
                 stage = KaliInstallStage.EXTRACTING,
-                message = "Extracting $archiveName into rootfs/kali-arm64...",
-                bytesDownloaded = archive.length(),
+                message = "Extracting $archiveName with native libarchive...",
+                bytesDownloaded = 0L,
                 totalBytes = archive.length(),
                 fraction = 0f,
                 archiveName = archiveName,
@@ -356,9 +368,87 @@ class KaliProotManager(private val context: Context) {
             ),
         )
 
-        val extractResult = executeProcess(
-            args = listOf("/system/bin/sh", bootstrapFile.absolutePath, context.filesDir.absolutePath, "extract"),
-            timeoutMinutes = 15L,
+        val rc = IridiumNativeBridge.extractTarXz(
+            archivePath = archive.absolutePath,
+            destDir = rootfsDir.absolutePath,
+            listener = object : ExtractProgressListener {
+                override fun onProgress(filesDone: Long, bytesDone: Long, currentEntry: String) {
+                    lastFiles = filesDone
+                    lastBytes = bytesDone
+                    val label = "Extracting $archiveName — $filesDone files (${formatMb(bytesDone)}) · ${currentEntry.takeLast(48)}"
+                    onProgress(
+                        KaliInstallProgress(
+                            stage = KaliInstallStage.EXTRACTING,
+                            message = label,
+                            bytesDownloaded = bytesDone,
+                            totalBytes = archive.length() * 3L,
+                            fraction = safeFraction(bytesDone, (archive.length() * 3L).coerceAtLeast(1L)),
+                            archiveName = archiveName,
+                            verifiedSha256 = verifiedSha256,
+                        ),
+                    )
+                    if (filesDone - lastLoggedFiles >= 2000L || currentEntry == "done") {
+                        lastLoggedFiles = filesDone
+                        onLogLine("[libarchive] $filesDone files extracted (${formatMb(bytesDone)}) — $currentEntry")
+                    }
+                }
+            },
+        )
+
+        writeProvisionScript()
+        if (rc != 0) {
+            val detail = IridiumNativeBridge.extractLastError().ifBlank { "libarchive error code $rc" }
+            val errMsg = "[libarchive] Extraction failed (rc=$rc): $detail"
+            onLogLine(errMsg)
+            return@withContext ShellCommandResult("extract $archiveName", errMsg, rc)
+        }
+
+        val okMsg = "[libarchive] Extracted $lastFiles files (${formatMb(lastBytes)}) into ${rootfsDir.absolutePath}"
+        onLogLine(okMsg)
+        ShellCommandResult("extract $archiveName", okMsg, 0)
+    }
+
+    suspend fun extractAndProvisionIfArchivePresent(
+        onProgress: (KaliInstallProgress) -> Unit = {},
+        onLogLine: (String) -> Unit = {},
+    ): ShellCommandResult = withContext(Dispatchers.IO) {
+        ensureDirectoriesAndBootstrap()
+        if (status().rootfsInstalled) {
+            val msg = "[proot] Kali ARM64 rootfs already ACTIVE at ${rootfsDir.absolutePath}"
+            onLogLine(msg)
+            return@withContext ShellCommandResult("forge-bootstrap install", msg, 0)
+        }
+        val archive = findExistingArchive()
+        if (archive == null) {
+            val msg = "[proot] No cached .tar.xz archive found in ${cacheDir.absolutePath}"
+            onLogLine(msg)
+            return@withContext ShellCommandResult("forge-bootstrap install", msg, 2)
+        }
+        val verifiedHash = runCatching {
+            if (verifiedSumMarker.exists()) verifiedSumMarker.readText().substringBefore(' ').trim().takeIf { it.length == 64 }
+            else null
+        }.getOrNull()
+        val finalSt = finalizeExtractAndProvision(archive, archive.name, verifiedHash.orEmpty(), onProgress, onLogLine)
+        val summary = if (finalSt.rootfsInstalled) {
+            "Kali ARM64 rootfs ACTIVE (${finalSt.rootfsPath})\nverifier: ${if (finalSt.verifierProvisioned) "PROVISIONED" else "script staged"}"
+        } else {
+            "Extraction completed but /bin/bash was not found in ${finalSt.rootfsPath}"
+        }
+        ShellCommandResult("forge-bootstrap install", summary, if (finalSt.rootfsInstalled) 0 else 1)
+    }
+
+    private suspend fun finalizeExtractAndProvision(
+        archive: File,
+        archiveName: String,
+        verifiedSha256: String,
+        onProgress: (KaliInstallProgress) -> Unit,
+        onLogLine: (String) -> Unit = {},
+    ): KaliEnvironmentStatus {
+        val extractResult = extractCachedArchiveNative(
+            archive = archive,
+            onProgress = onProgress,
+            onLogLine = onLogLine,
+            verifiedSha256 = verifiedSha256.takeIf { it.isNotBlank() },
         )
 
         writeProvisionScript()
@@ -366,6 +456,7 @@ class KaliProotManager(private val context: Context) {
 
         if (extractResult.exitCode == 0 && updatedAfterExtract.rootfsInstalled) {
             archive.delete()
+            onLogLine("[proot] Running provision_apocrypha_verifier.sh...")
             onProgress(
                 KaliInstallProgress(
                     stage = KaliInstallStage.PROVISIONING,
@@ -374,18 +465,19 @@ class KaliProotManager(private val context: Context) {
                     totalBytes = 0L,
                     fraction = 0f,
                     archiveName = archiveName,
-                    verifiedSha256 = verifiedSha256,
+                    verifiedSha256 = verifiedSha256.takeIf { it.isNotBlank() },
                 ),
             )
             val provRes = executeProcess(
                 args = listOf("/system/bin/sh", bootstrapFile.absolutePath, context.filesDir.absolutePath, "provision"),
                 timeoutMinutes = 20L,
             )
+            if (provRes.output.isNotBlank()) onLogLine(provRes.output)
             val finalStatus = status()
             val doneMsg = if (finalStatus.verifierProvisioned) {
-                "Kali ARM64 full rootfs installed & apocrypha-verifierd ready."
+                "Kali ARM64 full rootfs ACTIVE & apocrypha-verifierd ready."
             } else {
-                "Rootfs extracted; apocrypha-verifierd script staged (${provRes.output.take(90)})."
+                "Kali ARM64 full rootfs ACTIVE; apocrypha-verifierd script staged (${provRes.output.take(90)})."
             }
             onProgress(
                 KaliInstallProgress(
@@ -393,22 +485,23 @@ class KaliProotManager(private val context: Context) {
                     message = doneMsg,
                     fraction = 1f,
                     archiveName = archiveName,
-                    verifiedSha256 = verifiedSha256,
+                    verifiedSha256 = verifiedSha256.takeIf { it.isNotBlank() },
                 ),
             )
             return finalStatus
         }
 
-        // Archive is safely verified on disk even when the host shell lacks xz/tar -J
+        val errMsg = extractResult.output.ifBlank { "Native libarchive extraction failed for $archiveName." }
         onProgress(
             KaliInstallProgress(
-                stage = KaliInstallStage.COMPLETED,
-                message = "Verified $archiveName (${formatMb(archive.length())}, SHA-256 OK). Provisioning script staged; run 'forge-bootstrap extract' once proot/xz is installed.",
+                stage = KaliInstallStage.ERROR,
+                message = errMsg,
                 bytesDownloaded = archive.length(),
                 totalBytes = archive.length(),
-                fraction = 1f,
+                fraction = 0f,
                 archiveName = archiveName,
-                verifiedSha256 = verifiedSha256,
+                verifiedSha256 = verifiedSha256.takeIf { it.isNotBlank() },
+                error = errMsg,
             ),
         )
         return updatedAfterExtract
@@ -483,7 +576,11 @@ class KaliProotManager(private val context: Context) {
         return digest.digest().joinToString("") { "%02x".format(Locale.US, it) }
     }
 
-    suspend fun runCommand(rawCommand: String): ShellCommandResult = withContext(Dispatchers.IO) {
+    suspend fun runCommand(
+        rawCommand: String,
+        onProgress: (KaliInstallProgress) -> Unit = {},
+        onLogLine: (String) -> Unit = {},
+    ): ShellCommandResult = withContext(Dispatchers.IO) {
         val cmd = rawCommand.trim()
         if (cmd.isEmpty()) {
             return@withContext ShellCommandResult("", "", 0)
@@ -497,7 +594,7 @@ class KaliProotManager(private val context: Context) {
             val st = status()
             val nativeCode = IridiumNativeBridge.prootStatus(st.rootfsPath)
             val text = buildString {
-                appendLine("rootfs:    ${if (st.rootfsInstalled) "INSTALLED" else "STAGED (full ~1.5 GB rootfs pending)"}")
+                appendLine("rootfs:    ${if (st.rootfsInstalled) "ACTIVE" else "STAGED (full ~1.5 GB rootfs pending)"}")
                 appendLine("verifier:  ${if (st.verifierProvisioned) "PROVISIONED" else "PENDING (${VERIFIER_PACKAGES.size} pkgs staged)"}")
                 appendLine("archive:   ${if (st.archiveBytes > 0L) "${formatMb(st.archiveBytes)} (${if (st.archiveVerified) "SHA-256 OK" else "unverified"})" else if (st.partialBytes > 0L) "${formatMb(st.partialBytes)} partial" else "none"}")
                 appendLine("path:      ${st.rootfsPath}")
@@ -511,7 +608,32 @@ class KaliProotManager(private val context: Context) {
         if (cmd == "forge-bootstrap" || cmd.startsWith("forge-bootstrap ")) {
             ensureDirectoriesAndBootstrap()
             val action = cmd.removePrefix("forge-bootstrap").trim().ifEmpty { "launch" }
-            val timeoutMin = if (action == "install" || action == "extract" || action == "provision") 15L else 1L
+            if (action == "extract" || (action == "install" && findExistingArchive() != null) ||
+                (action == "launch" && !status().rootfsInstalled && findExistingArchive() != null)
+            ) {
+                return@withContext extractAndProvisionIfArchivePresent(
+                    onProgress = onProgress,
+                    onLogLine = onLogLine,
+                )
+            }
+            if (action == "install" && !status().rootfsInstalled) {
+                val installRes = downloadAndInstallFullRootfs(onProgress = onProgress)
+                val st = status()
+                return@withContext installRes.fold(
+                    onSuccess = {
+                        ShellCommandResult(
+                            cmd,
+                            if (st.rootfsInstalled) "Kali ARM64 full rootfs ACTIVE at ${st.rootfsPath}"
+                            else "Kali bootstrap finished (rootfs pending).",
+                            if (st.rootfsInstalled) 0 else 1,
+                        )
+                    },
+                    onFailure = { err ->
+                        ShellCommandResult(cmd, err.message ?: "Kali install failed", 1)
+                    },
+                )
+            }
+            val timeoutMin = if (action == "provision") 20L else 1L
             return@withContext executeProcess(
                 args = listOf("/system/bin/sh", bootstrapFile.absolutePath, context.filesDir.absolutePath, action),
                 timeoutMinutes = timeoutMin,

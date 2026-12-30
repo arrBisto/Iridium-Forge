@@ -96,6 +96,7 @@ fun TerminalScreen(
     status: KaliEnvironmentStatus,
     entries: List<TerminalEntry>,
     onRunCommand: (String) -> Unit,
+    onRunBootstrap: () -> Unit,
     onRefreshStatus: () -> Unit,
 ) {
     var cmdField by remember { mutableStateOf(TextFieldValue("")) }
@@ -219,7 +220,7 @@ fun TerminalScreen(
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
-                            onClick = { onRunCommand("forge-bootstrap") },
+                            onClick = onRunBootstrap,
                             border = BorderStroke(1.dp, CyanHairlineStrong),
                             modifier = Modifier.testTag("terminal_bootstrap_btn"),
                         ) {

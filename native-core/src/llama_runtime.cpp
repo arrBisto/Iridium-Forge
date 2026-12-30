@@ -2,12 +2,75 @@
 
 #include <cstdio>
 #include <cstring>
+#include <mutex>
+#include <new>
+
+#if defined(__ANDROID__)
+#include <android/log.h>
+#define FORGE_LOG_TAG "IridiumLlama"
+#endif
 
 #if defined(FORGE_HAS_LLAMA)
 #include "llama.h"
+#include "ggml-backend.h"
 #endif
 
 namespace forge {
+
+#if defined(FORGE_HAS_LLAMA)
+namespace {
+
+std::mutex g_log_mutex;
+char g_last_llama_error[384] = {};
+
+void clear_last_llama_error() noexcept {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    g_last_llama_error[0] = '\0';
+}
+
+void copy_last_llama_error(char* dst, size_t cap) noexcept {
+    if (dst == nullptr || cap == 0u) return;
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    std::snprintf(dst, cap, "%s", g_last_llama_error);
+}
+
+void forge_llama_log_callback(ggml_log_level level, const char* text, void* /*user_data*/) {
+    if (text == nullptr || text[0] == '\0') return;
+#if defined(__ANDROID__)
+    int prio = ANDROID_LOG_DEBUG;
+    if (level == GGML_LOG_LEVEL_ERROR) prio = ANDROID_LOG_ERROR;
+    else if (level == GGML_LOG_LEVEL_WARN) prio = ANDROID_LOG_WARN;
+    else if (level == GGML_LOG_LEVEL_INFO) prio = ANDROID_LOG_INFO;
+    __android_log_print(prio, FORGE_LOG_TAG, "%s", text);
+#endif
+    if (level == GGML_LOG_LEVEL_ERROR) {
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        size_t len = std::strlen(text);
+        while (len > 0u && (text[len - 1u] == '\n' || text[len - 1u] == '\r')) {
+            --len;
+        }
+        if (len > 0u) {
+            size_t copy_len = (len < sizeof(g_last_llama_error) - 1u)
+                ? len
+                : (sizeof(g_last_llama_error) - 1u);
+            std::memcpy(g_last_llama_error, text, copy_len);
+            g_last_llama_error[copy_len] = '\0';
+        }
+    }
+}
+
+bool detect_gpu_backend() noexcept {
+#if defined(FORGE_HAS_OPENCL) || defined(FORGE_HAS_VULKAN)
+    ggml_backend_reg_t vulkan_reg = ggml_backend_reg_by_name("Vulkan");
+    ggml_backend_reg_t opencl_reg = ggml_backend_reg_by_name("OpenCL");
+    return vulkan_reg != nullptr || opencl_reg != nullptr;
+#else
+    return false;
+#endif
+}
+
+} // namespace
+#endif
 
 LlamaRuntime::LlamaRuntime() noexcept
     : model_(nullptr), ctx_(nullptr), n_threads_(4), n_ctx_(2048), backend_initialized_(false), status_{} {
@@ -28,6 +91,14 @@ LlamaRuntime::~LlamaRuntime() noexcept {
 #endif
 }
 
+bool LlamaRuntime::has_gpu_backend() const noexcept {
+#if defined(FORGE_HAS_LLAMA)
+    return detect_gpu_backend();
+#else
+    return false;
+#endif
+}
+
 int LlamaRuntime::load_model(const char* model_path,
                              int n_ctx,
                              int n_threads,
@@ -42,18 +113,45 @@ int LlamaRuntime::load_model(const char* model_path,
     n_threads_ = (n_threads >= 1) ? n_threads : 4;
 
 #if defined(FORGE_HAS_LLAMA)
+    llama_log_set(forge_llama_log_callback, nullptr);
+    clear_last_llama_error();
+
     if (!backend_initialized_) {
+        ggml_backend_load_all();
         llama_backend_init();
         backend_initialized_ = true;
     }
 
+    const bool gpu_available = detect_gpu_backend();
+    const int effective_gpu_layers = (gpu_available && n_gpu_layers > 0) ? n_gpu_layers : 0;
+
     llama_model_params mparams = llama_model_default_params();
-    mparams.n_gpu_layers = (n_gpu_layers >= 0) ? n_gpu_layers : 0;
+    mparams.n_gpu_layers = effective_gpu_layers;
 
     llama_model* mdl = llama_model_load_from_file(model_path, mparams);
+    bool used_no_mmap_fallback = false;
     if (mdl == nullptr) {
-        std::snprintf(status_, sizeof(status_), "Failed to mmap GGUF model");
-        return -2;
+        char mmap_err[384] = {};
+        copy_last_llama_error(mmap_err, sizeof(mmap_err));
+
+        // Android FUSE / SAF proxy file descriptors may reject MAP_PRIVATE mmap() on multi-GB GGUFs.
+        // Retry cleanly with standard buffered I/O (LLAMA_LOAD_MODE_NONE).
+        clear_last_llama_error();
+        llama_model_params fallback_params = llama_model_default_params();
+        fallback_params.n_gpu_layers = effective_gpu_layers;
+        fallback_params.load_mode = LLAMA_LOAD_MODE_NONE;
+        mdl = llama_model_load_from_file(model_path, fallback_params);
+        if (mdl != nullptr) {
+            used_no_mmap_fallback = true;
+        } else {
+            char fallback_err[384] = {};
+            copy_last_llama_error(fallback_err, sizeof(fallback_err));
+            const char* detail = (fallback_err[0] != '\0')
+                ? fallback_err
+                : (mmap_err[0] != '\0' ? mmap_err : "unknown llama.cpp loader error");
+            std::snprintf(status_, sizeof(status_), "GGUF load failed: %s", detail);
+            return -2;
+        }
     }
 
     llama_context_params cparams = llama_context_default_params();
@@ -63,15 +161,23 @@ int LlamaRuntime::load_model(const char* model_path,
 
     llama_context* ctx = llama_init_from_model(mdl, cparams);
     if (ctx == nullptr) {
+        char ctx_err[384] = {};
+        copy_last_llama_error(ctx_err, sizeof(ctx_err));
         llama_model_free(mdl);
-        std::snprintf(status_, sizeof(status_), "Failed to initialize llama_context");
+        if (ctx_err[0] != '\0') {
+            std::snprintf(status_, sizeof(status_), "Failed to init llama_context: %s", ctx_err);
+        } else {
+            std::snprintf(status_, sizeof(status_), "Failed to initialize llama_context");
+        }
         return -3;
     }
 
     model_ = mdl;
     ctx_ = ctx;
-    std::snprintf(status_, sizeof(status_), "Loaded GGUF (ctx=%d, threads=%d, gpu_layers=%d)",
-                  n_ctx_, n_threads_, mparams.n_gpu_layers);
+    std::snprintf(status_, sizeof(status_),
+                  "Loaded GGUF (ctx=%d, threads=%d, gpu_layers=%d, mode=%s)",
+                  n_ctx_, n_threads_, effective_gpu_layers,
+                  used_no_mmap_fallback ? "read" : "mmap");
     return 0;
 #else
     (void)n_gpu_layers;
@@ -121,21 +227,62 @@ int LlamaRuntime::generate(const char* prompt_utf8,
         return -2;
     }
 
+    clear_last_llama_error();
     auto* mdl = static_cast<llama_model*>(model_);
     auto* ctx = static_cast<llama_context*>(ctx_);
     const llama_vocab* vocab = llama_model_get_vocab(mdl);
 
     const int prompt_len = static_cast<int>(std::strlen(prompt_utf8));
-    llama_token tokens[1024];
-    int n_tokens = llama_tokenize(vocab, prompt_utf8, prompt_len, tokens, 1024, true, true);
-    if (n_tokens <= 0 || n_tokens > 1024 || n_tokens >= n_ctx_) {
+    if (prompt_len <= 0) {
+        return -1;
+    }
+
+    // Dynamic token buffer so long prompts + RAG context never fail with fixed 1024-token cap.
+    int cap = prompt_len + 16;
+    if (cap < 256) cap = 256;
+    llama_token* tokens = new (std::nothrow) llama_token[static_cast<size_t>(cap)];
+    if (tokens == nullptr) {
+        std::snprintf(out_buf, out_cap, "Out of memory allocating prompt tokens.");
         return -3;
     }
 
+    int n_tokens = llama_tokenize(vocab, prompt_utf8, prompt_len, tokens, cap, true, true);
+    if (n_tokens < 0) {
+        const int needed = -n_tokens;
+        delete[] tokens;
+        tokens = new (std::nothrow) llama_token[static_cast<size_t>(needed)];
+        if (tokens == nullptr) {
+            std::snprintf(out_buf, out_cap, "Out of memory resizing prompt tokens.");
+            return -3;
+        }
+        n_tokens = llama_tokenize(vocab, prompt_utf8, prompt_len, tokens, needed, true, true);
+    }
+    if (n_tokens <= 0) {
+        delete[] tokens;
+        std::snprintf(out_buf, out_cap, "Failed to tokenize prompt.");
+        return -3;
+    }
+
+    // Ensure enough context room for generation by keeping the most recent prompt tokens.
+    const int reserve_gen = (max_tokens > 0 && max_tokens < n_ctx_ / 2) ? max_tokens : 256;
+    const int max_prompt = n_ctx_ - reserve_gen;
+    const int decode_offset = (n_tokens > max_prompt && max_prompt > 16) ? (n_tokens - max_prompt) : 0;
+    llama_token* prompt_ptr = tokens + decode_offset;
+    const int prompt_count = n_tokens - decode_offset;
+
     llama_memory_clear(llama_get_memory(ctx), true);
 
-    llama_batch batch = llama_batch_get_one(tokens, n_tokens);
-    if (llama_decode(ctx, batch) != 0) {
+    llama_batch batch = llama_batch_get_one(prompt_ptr, prompt_count);
+    const int decode_rc = llama_decode(ctx, batch);
+    delete[] tokens;
+
+    if (decode_rc != 0) {
+        char dec_err[384] = {};
+        copy_last_llama_error(dec_err, sizeof(dec_err));
+        std::snprintf(out_buf, out_cap, "llama_decode failed (%d)%s%s",
+                      decode_rc,
+                      dec_err[0] != '\0' ? ": " : "",
+                      dec_err);
         return -4;
     }
 
@@ -147,11 +294,12 @@ int LlamaRuntime::generate(const char* prompt_utf8,
             llama_sampler_chain_add(sampler, gram);
         }
     }
-    llama_sampler_chain_add(sampler, llama_sampler_init_temp(use_grammar ? 0.2f : 0.6f));
+    llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.9f, 1));
+    llama_sampler_chain_add(sampler, llama_sampler_init_temp(use_grammar ? 0.2f : 0.65f));
     llama_sampler_chain_add(sampler, llama_sampler_init_dist(42u));
 
     size_t written = 0u;
-    const int limit = (max_tokens > 0 && max_tokens <= 1024) ? max_tokens : 256;
+    const int limit = (max_tokens > 0 && max_tokens <= 1024) ? max_tokens : 384;
     for (int i = 0; i < limit; ++i) {
         llama_token tok = llama_sampler_sample(sampler, ctx, -1);
         if (llama_vocab_is_eog(vocab, tok)) {
@@ -169,6 +317,9 @@ int LlamaRuntime::generate(const char* prompt_utf8,
                 written += copy_len;
                 out_buf[written] = '\0';
             }
+            if (written >= out_cap - 1u) {
+                break;
+            }
         }
         llama_batch next = llama_batch_get_one(&tok, 1);
         if (llama_decode(ctx, next) != 0) {
@@ -181,7 +332,7 @@ int LlamaRuntime::generate(const char* prompt_utf8,
 #else
     (void)grammar_gbnf;
     (void)max_tokens;
-    std::snprintf(out_buf, out_cap, "llama.cpp not linked in this build.");
+    std::snprintf(out_buf, out_cap, "llama.cpp not linked in this binary.");
     return -10;
 #endif
 }

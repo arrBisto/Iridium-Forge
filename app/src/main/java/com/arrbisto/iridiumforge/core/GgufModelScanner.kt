@@ -144,4 +144,79 @@ object GgufModelScanner {
             uri.lastPathSegment ?: treeUriString
         }
     }
+
+    fun resolveRealPath(context: Context, uri: Uri): String? {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val path = uri.path ?: return null
+            val f = File(path)
+            return if (f.exists() && f.isFile && f.canRead()) f.absolutePath else null
+        }
+        if (!uri.scheme.equals("content", ignoreCase = true)) return null
+
+        val authority = uri.authority.orEmpty()
+        if (authority == "com.android.externalstorage.documents") {
+            val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+                ?: runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+            if (!docId.isNullOrBlank()) {
+                val sep = docId.indexOf(':')
+                val type = if (sep >= 0) docId.substring(0, sep) else docId
+                val rel = if (sep >= 0) docId.substring(sep + 1).trimStart('/') else ""
+                if (type.equals("primary", ignoreCase = true)) {
+                    val primaryRoot = android.os.Environment.getExternalStorageDirectory()
+                    val candidate = if (rel.isNotEmpty()) File(primaryRoot, rel) else primaryRoot
+                    if (candidate.exists() && candidate.isFile && candidate.canRead()) {
+                        return candidate.absolutePath
+                    }
+                    // Direct fallback check under canonical /storage/emulated/0
+                    val emulated = if (rel.isNotEmpty()) File("/storage/emulated/0", rel) else File("/storage/emulated/0")
+                    if (emulated.exists() && emulated.isFile && emulated.canRead()) {
+                        return emulated.absolutePath
+                    }
+                } else {
+                    // Secondary SD / USB volume UUID mapping
+                    val storageCandidate = if (rel.isNotEmpty()) File("/storage/$type", rel) else File("/storage/$type")
+                    if (storageCandidate.exists() && storageCandidate.isFile && storageCandidate.canRead()) {
+                        return storageCandidate.absolutePath
+                    }
+                    context.getExternalFilesDirs(null).filterNotNull().forEach { appDir ->
+                        val abs = appDir.absolutePath
+                        val marker = "/Android/"
+                        val idx = abs.indexOf(marker)
+                        if (idx > 0) {
+                            val volRoot = abs.substring(0, idx)
+                            if (volRoot.endsWith("/$type", ignoreCase = true)) {
+                                val f = File(volRoot, rel)
+                                if (f.exists() && f.isFile && f.canRead()) return f.absolutePath
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (authority == "com.android.providers.downloads.documents") {
+            val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+            if (!docId.isNullOrBlank() && docId.startsWith("raw:")) {
+                val rawFile = File(docId.removePrefix("raw:"))
+                if (rawFile.exists() && rawFile.isFile && rawFile.canRead()) {
+                    return rawFile.absolutePath
+                }
+            }
+        }
+
+        // Last-resort _data column lookup
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf("_data"), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex("_data")
+                    if (idx >= 0 && !c.isNull(idx)) {
+                        val path = c.getString(idx)
+                        if (!path.isNullOrBlank()) {
+                            val f = File(path)
+                            if (f.exists() && f.isFile && f.canRead()) return@use f.absolutePath
+                        }
+                    }
+                }
+                null
+            }
+        }.getOrNull()
+    }
 }

@@ -9,6 +9,7 @@ add_library(iridium_forge SHARED
     src/voice_engine.cpp
     src/adblock_scraper.cpp
     src/proot_supervisor.cpp
+    src/archive_extractor.cpp
 )
 
 target_compile_options(iridium_forge
@@ -54,7 +55,24 @@ elseif(TARGET xxhash)
     target_compile_definitions(iridium_forge PRIVATE FORGE_HAS_XXHASH=1)
 endif()
 
+if(TARGET archive_static)
+    target_link_libraries(iridium_forge PRIVATE archive_static)
+    if(TARGET liblzma)
+        target_link_libraries(iridium_forge PRIVATE liblzma)
+    endif()
+    target_compile_definitions(iridium_forge PRIVATE
+        FORGE_HAS_LIBARCHIVE=1
+        LIBARCHIVE_STATIC=1
+    )
+endif()
+
 if(TARGET llama)
     target_link_libraries(iridium_forge PRIVATE llama)
     target_compile_definitions(iridium_forge PRIVATE FORGE_HAS_LLAMA=1)
+    if(FORGE_ENABLE_OPENCL)
+        target_compile_definitions(iridium_forge PRIVATE FORGE_HAS_OPENCL=1)
+    endif()
+    if(FORGE_ENABLE_VULKAN)
+        target_compile_definitions(iridium_forge PRIVATE FORGE_HAS_VULKAN=1)
+    endif()
 endif()

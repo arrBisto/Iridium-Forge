@@ -1,5 +1,9 @@
 package com.arrbisto.iridiumforge.core
 
+interface ExtractProgressListener {
+    fun onProgress(filesDone: Long, bytesDone: Long, currentEntry: String)
+}
+
 object IridiumNativeBridge {
     val isNativeLoaded: Boolean = try {
         System.loadLibrary("iridium_forge")
@@ -17,10 +21,14 @@ object IridiumNativeBridge {
     external fun nativeCompileIridium(sourceUtf8: String): Int
     external fun nativeSimhashDistance(a: ByteArray, b: ByteArray): Int
     external fun nativeLoadLlamaModel(modelPath: String, nCtx: Int, nThreads: Int, nGpuLayers: Int): Int
-    external fun nativeLoadModelFd(fd: Int, nCtx: Int, nThreads: Int, nGpuLayers: Int): Int
+    external fun nativeLoadModelFd(detachedFd: Int, nCtx: Int, nThreads: Int, nGpuLayers: Int): Int
     external fun nativeUnloadLlamaModel()
+    external fun nativeIsLlamaLoaded(): Boolean
+    external fun nativeHasGpuBackend(): Boolean
     external fun nativeLlamaStatus(): String
     external fun nativeGenerateLlama(promptUtf8: String, grammarGbnf: String?, maxTokens: Int): String
+    external fun nativeExtractTarXz(archivePath: String, destDir: String, listener: ExtractProgressListener?): Int
+    external fun nativeExtractLastError(): String
 
     fun runtimeSummary(): String {
         return if (isNativeLoaded) {
@@ -54,6 +62,22 @@ object IridiumNativeBridge {
         return if (isNativeLoaded) runCatching { nativeSimhashDistance(a, b) }.getOrNull() else null
     }
 
+    fun isLlamaModelLoaded(): Boolean {
+        return if (isNativeLoaded) {
+            runCatching { nativeIsLlamaLoaded() }.getOrDefault(false)
+        } else {
+            false
+        }
+    }
+
+    fun hasGpuBackend(): Boolean {
+        return if (isNativeLoaded) {
+            runCatching { nativeHasGpuBackend() }.getOrDefault(false)
+        } else {
+            false
+        }
+    }
+
     fun llamaStatus(): String {
         return if (isNativeLoaded) {
             runCatching { nativeLlamaStatus() }.getOrDefault("llama.cpp status unavailable")
@@ -70,9 +94,9 @@ object IridiumNativeBridge {
         }
     }
 
-    fun loadLlamaModelFd(fd: Int, nCtx: Int = 2048, nThreads: Int = 4, nGpuLayers: Int = 0): Int {
+    fun loadLlamaModelFd(detachedFd: Int, nCtx: Int = 2048, nThreads: Int = 4, nGpuLayers: Int = 0): Int {
         return if (isNativeLoaded) {
-            runCatching { nativeLoadModelFd(fd, nCtx, nThreads, nGpuLayers) }.getOrDefault(-99)
+            runCatching { nativeLoadModelFd(detachedFd, nCtx, nThreads, nGpuLayers) }.getOrDefault(-99)
         } else {
             -10
         }
@@ -84,9 +108,29 @@ object IridiumNativeBridge {
         }
     }
 
-    fun generateLlama(prompt: String, grammarGbnf: String? = null, maxTokens: Int = 256): String? {
+    fun generateLlama(prompt: String, grammarGbnf: String? = null, maxTokens: Int = 384): String? {
         if (!isNativeLoaded) return null
         val out = runCatching { nativeGenerateLlama(prompt, grammarGbnf, maxTokens) }.getOrNull()
         return out?.takeIf { it.isNotBlank() }
+    }
+
+    fun extractTarXz(
+        archivePath: String,
+        destDir: String,
+        listener: ExtractProgressListener? = null,
+    ): Int {
+        return if (isNativeLoaded) {
+            runCatching { nativeExtractTarXz(archivePath, destDir, listener) }.getOrDefault(-99)
+        } else {
+            -10
+        }
+    }
+
+    fun extractLastError(): String {
+        return if (isNativeLoaded) {
+            runCatching { nativeExtractLastError() }.getOrDefault("")
+        } else {
+            "libiridium_forge.so not loaded"
+        }
     }
 }
