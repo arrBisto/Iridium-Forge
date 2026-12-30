@@ -1,0 +1,15 @@
+[package]
+name = "craft-bridge"
+version = "0.1.0"
+edition = "2021"
+description = "Clean-room binary probe and parity verification bridge for Iridium Forge"
+
+[lib]
+name = "craft_bridge"
+crate-type = ["staticlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

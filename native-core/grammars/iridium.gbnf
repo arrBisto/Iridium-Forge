@@ -1,0 +1,24 @@
+# IRIDIUM SSA Grammar Lock (llama.cpp GBNF)
+root       ::= (stmt "\n")+
+stmt       ::= comment | fn-decl | assign | store-op | loop-stmt | directive | ws
+comment    ::= ";" [^\n]*
+directive  ::= ("@stream" | "@fuse" | "@mat4" | "@det" | "@tile 32KB" | "@bridge mmap" | "@unroll " [0-9]+)
+fn-decl    ::= "fn " ident (" " typed-var)*
+assign     ::= "  = " typed-var " " expr
+store-op   ::= "  " ("vstore" | "store" | "p0_st") (" " atom)+
+loop-stmt  ::= "  loop " scalar-var " " atom " " atom " " atom
+expr       ::= opcode (" " atom)*
+opcode     ::= "vload" | "load" | "p0_ld" | "bfx" | "bfi" | "prefetch"
+             | "vadd" | "vsub" | "vmul" | "vdiv" | "vfma" | "vdiv~" | "vrsqrt~"
+             | "vsqrt" | "vsplat" | "vmin" | "vmax" | "vdot" | "vhsum"
+             | "add" | "sub" | "mul" | "shl" | "shr" | "and" | "or" | "xor"
+             | "cmp_lt" | "cmp_eq" | "sel" | "call_ir" | "call_host"
+atom       ::= typed-var | number | ident | "(" expr ")"
+typed-var  ::= (scalar-var | vec-var | ptr-var) unit-opt (":" ident)?
+scalar-var ::= "%" [0-9]+ [fdiub]
+vec-var    ::= "#" [0-9]+ [fdihb]
+ptr-var    ::= "@" [0-9]+ [fdu]
+unit-opt   ::= ("[" [LMTA-Z0-9 +-]+ "]")?
+number     ::= "-"? [0-9]+ ("." [0-9]+)?
+ident      ::= [a-zA-Z_][a-zA-Z0-9_]*
+ws         ::= [ \t]*

@@ -1,0 +1,39 @@
+cmake_minimum_required(VERSION 3.24)
+
+add_library(iridium_forge SHARED
+    src/forge_jni.cpp
+    src/hippocampus.cpp
+    src/secret_vault.cpp
+    src/iridium_compiler.cpp
+    src/voice_engine.cpp
+    src/adblock_scraper.cpp
+    src/proot_supervisor.cpp
+)
+
+target_include_directories(iridium_forge
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(iridium_forge
+    PRIVATE
+        android
+        log
+        aaudio
+        z
+)
+
+if(CRAFT_BRIDGE_LIB AND EXISTS "${CRAFT_BRIDGE_LIB}")
+    target_link_libraries(iridium_forge PRIVATE "${CRAFT_BRIDGE_LIB}")
+    target_compile_definitions(iridium_forge PRIVATE FORGE_HAS_CRAFT_BRIDGE=1)
+endif()
+
+if(TARGET simdjson)
+    target_link_libraries(iridium_forge PRIVATE simdjson)
+    target_compile_definitions(iridium_forge PRIVATE FORGE_HAS_SIMDJSON=1)
+endif()
+
+if(TARGET xxhash)
+    target_link_libraries(iridium_forge PRIVATE xxhash)
+    target_compile_definitions(iridium_forge PRIVATE FORGE_HAS_XXHASH=1)
+endif()

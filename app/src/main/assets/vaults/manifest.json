@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "files": [
+    "adblock.mmap",
+    "ecc_vault.mmap",
+    "ecc_vault.sim",
+    "self_manual.mmap",
+    "self_manual.sim",
+    "slot1_kernel.bin"
+  ]
+}

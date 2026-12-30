@@ -1,0 +1,53 @@
+#ifndef IRIDIUM_FORGE_C_H
+#define IRIDIUM_FORGE_C_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct ForgeSsaInst {
+    uint8_t opcode;
+    uint8_t dst_sigil;
+    uint8_t dst_reg;
+    uint8_t flags;
+    uint16_t arg0;
+    uint16_t arg1;
+    uint16_t arg2;
+    uint16_t unit_tag;
+    uint32_t imm;
+} ForgeSsaInst;
+
+typedef struct ForgeGateReport {
+    uint32_t passed_mask;
+    uint32_t failed_gate;
+    uint32_t error_code;
+    uint32_t inst_count;
+} ForgeGateReport;
+
+typedef struct ForgeBinaryProbe {
+    uint32_t format_code;
+    uint32_t arch_code;
+    uint32_t bit_width;
+    uint32_t section_count;
+    uint64_t byte_length;
+    uint64_t xxh3_low;
+    uint64_t xxh3_high;
+} ForgeBinaryProbe;
+
+int forge_runtime_init(const char* files_dir, const char* cache_dir);
+void forge_runtime_shutdown(void);
+int forge_ingest_fd(int fd, uint64_t byte_len, ForgeBinaryProbe* out_probe);
+int forge_compile_iridium(const char* source_utf8, size_t source_len, ForgeGateReport* out_report);
+uint32_t forge_adblock_match_host(const char* host_utf8, size_t host_len);
+uint32_t forge_simhash_distance(const uint8_t* a32, const uint8_t* b32);
+int forge_proot_status(const char* rootfs_path);
+int forge_voice_select(const char* voice_id);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

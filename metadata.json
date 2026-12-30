@@ -1,0 +1,6 @@
+{
+  "name": "Iridium Forge",
+  "description": "Offline-first polyglot transpiler, binary inspection workbench, and direct-to-silicon ARM64 NEON compiler with AI co-pilot, ad-blocked RAG browser, Kali proot terminal, and encrypted secret vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
