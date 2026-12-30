@@ -48,7 +48,6 @@ int LlamaRuntime::load_model(const char* model_path,
     }
 
     llama_model_params mparams = llama_model_default_params();
-    mparams.use_mmap = true;
     mparams.n_gpu_layers = (n_gpu_layers >= 0) ? n_gpu_layers : 0;
 
     llama_model* mdl = llama_model_load_from_file(model_path, mparams);
