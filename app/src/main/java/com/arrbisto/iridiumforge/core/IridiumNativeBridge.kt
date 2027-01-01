@@ -24,8 +24,11 @@ object IridiumNativeBridge {
     external fun nativeProotStatus(rootfsPath: String): Int
     external fun nativeCompileIridium(sourceUtf8: String): Int
     external fun nativeSimhashDistance(a: ByteArray, b: ByteArray): Int
+    external fun nativePinKernelPrompt(kernelPromptUtf8: String)
     external fun nativeLoadLlamaModel(modelPath: String, nCtx: Int, nThreads: Int, nGpuLayers: Int): Int
     external fun nativeLoadModelFd(detachedFd: Int, nCtx: Int, nThreads: Int, nGpuLayers: Int): Int
+    external fun nativeLoadDraftModel(draftPath: String?): Int
+    external fun nativeUnloadDraftModel()
     external fun nativeUnloadLlamaModel()
     external fun nativeIsLlamaLoaded(): Boolean
     external fun nativeHasGpuBackend(): Boolean
@@ -35,6 +38,7 @@ object IridiumNativeBridge {
         promptUtf8: String,
         grammarGbnf: String?,
         maxTokens: Int,
+        useSpeculation: Boolean,
         listener: TokenStreamListener?,
     ): String
     external fun nativeExtractTarXz(archivePath: String, destDir: String, listener: ExtractProgressListener?): Int
@@ -112,6 +116,26 @@ object IridiumNativeBridge {
         }
     }
 
+    fun pinKernelPrompt(kernelPrompt: String) {
+        if (isNativeLoaded) {
+            runCatching { nativePinKernelPrompt(kernelPrompt) }
+        }
+    }
+
+    fun loadDraftModel(draftPath: String?): Int {
+        return if (isNativeLoaded) {
+            runCatching { nativeLoadDraftModel(draftPath) }.getOrDefault(-99)
+        } else {
+            -10
+        }
+    }
+
+    fun unloadDraftModel() {
+        if (isNativeLoaded) {
+            runCatching { nativeUnloadDraftModel() }
+        }
+    }
+
     fun unloadLlamaModel() {
         if (isNativeLoaded) {
             runCatching { nativeUnloadLlamaModel() }
@@ -128,11 +152,12 @@ object IridiumNativeBridge {
         prompt: String,
         grammarGbnf: String? = null,
         maxTokens: Int = 384,
+        useSpeculation: Boolean = !grammarGbnf.isNullOrBlank(),
         listener: TokenStreamListener? = null,
     ): String? {
         if (!isNativeLoaded) return null
         val out = runCatching {
-            nativeGenerateLlamaStream(prompt, grammarGbnf, maxTokens, listener)
+            nativeGenerateLlamaStream(prompt, grammarGbnf, maxTokens, useSpeculation, listener)
         }.getOrNull()
         return out?.takeIf { it.isNotBlank() }
     }

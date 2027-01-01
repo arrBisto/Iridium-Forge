@@ -85,8 +85,14 @@ forge::KokoroVoiceEngine g_voice_engine;
 forge::LlamaRuntime g_llama_runtime;
 }
 
-extern "C" int forge_runtime_init(const char* /*files_dir*/, const char* cache_dir) {
-    g_llama_runtime.set_cache_dir(cache_dir);
+extern "C" int forge_runtime_init(const char* files_dir, const char* cache_dir) {
+    if (files_dir != nullptr && files_dir[0] != '\0') {
+        char kv_cache_dir[256];
+        std::snprintf(kv_cache_dir, sizeof(kv_cache_dir), "%s/cache", files_dir);
+        g_llama_runtime.set_cache_dir(kv_cache_dir);
+    } else {
+        g_llama_runtime.set_cache_dir(cache_dir);
+    }
     return 0;
 }
 
@@ -163,8 +169,20 @@ extern "C" int forge_voice_select(const char* voice_id) {
     return g_voice_engine.select_voice(std::string_view(voice_id));
 }
 
+extern "C" void forge_llama_set_kernel_prompt(const char* kernel_prompt_utf8) {
+    g_llama_runtime.set_kernel_prompt(kernel_prompt_utf8);
+}
+
 extern "C" int forge_llama_load_model(const char* model_path, int n_ctx, int n_threads, int n_gpu_layers) {
     return g_llama_runtime.load_model(model_path, n_ctx, n_threads, n_gpu_layers);
+}
+
+extern "C" int forge_llama_load_draft_model(const char* draft_path) {
+    return g_llama_runtime.load_draft_model(draft_path);
+}
+
+extern "C" void forge_llama_unload_draft_model(void) {
+    g_llama_runtime.unload_draft_model();
 }
 
 extern "C" void forge_llama_unload_model(void) {
@@ -194,12 +212,13 @@ extern "C" int forge_llama_generate(const char* prompt_utf8,
 extern "C" int forge_llama_generate_stream(const char* prompt_utf8,
                                            const char* grammar_gbnf,
                                            int max_tokens,
+                                           int use_speculation,
                                            ForgeTokenCb token_cb,
                                            void* user_data,
                                            char* out_buf,
                                            size_t out_cap) {
     return g_llama_runtime.generate_stream(
-        prompt_utf8, grammar_gbnf, max_tokens, token_cb, user_data, out_buf, out_cap);
+        prompt_utf8, grammar_gbnf, max_tokens, use_speculation != 0, token_cb, user_data, out_buf, out_cap);
 }
 
 // --- JNI Exports ---
@@ -316,6 +335,33 @@ Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeLoadModelFd(
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativePinKernelPrompt(
+    JNIEnv* env, jobject /*thiz*/, jstring kernel_prompt_utf8) {
+    if (kernel_prompt_utf8 == nullptr) return;
+    const char* p = env->GetStringUTFChars(kernel_prompt_utf8, nullptr);
+    forge_llama_set_kernel_prompt(p);
+    env->ReleaseStringUTFChars(kernel_prompt_utf8, p);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeLoadDraftModel(
+    JNIEnv* env, jobject /*thiz*/, jstring draft_path) {
+    if (draft_path == nullptr) {
+        forge_llama_unload_draft_model();
+        return 0;
+    }
+    const char* p = env->GetStringUTFChars(draft_path, nullptr);
+    int rc = forge_llama_load_draft_model(p);
+    env->ReleaseStringUTFChars(draft_path, p);
+    return rc;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeUnloadDraftModel(JNIEnv* /*env*/, jobject /*thiz*/) {
+    forge_llama_unload_draft_model();
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeUnloadLlamaModel(JNIEnv* /*env*/, jobject /*thiz*/) {
     forge_llama_unload_model();
 }
@@ -383,7 +429,13 @@ void jni_token_stream_bridge(const char* piece_utf8,
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeGenerateLlamaStream(
-    JNIEnv* env, jobject /*thiz*/, jstring prompt_utf8, jstring grammar_gbnf, jint max_tokens, jobject listener) {
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jstring prompt_utf8,
+    jstring grammar_gbnf,
+    jint max_tokens,
+    jboolean use_speculation,
+    jobject listener) {
     if (prompt_utf8 == nullptr) return env->NewStringUTF("");
     const char* prompt = env->GetStringUTFChars(prompt_utf8, nullptr);
     const char* grammar = grammar_gbnf ? env->GetStringUTFChars(grammar_gbnf, nullptr) : nullptr;
@@ -405,7 +457,8 @@ Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeGenerateLlamaStrea
 
     char out_buf[8192];
     out_buf[0] = '\0';
-    int n = forge_llama_generate_stream(prompt, grammar, max_tokens, cb_ptr, &cb_ctx, out_buf, sizeof(out_buf));
+    int n = forge_llama_generate_stream(
+        prompt, grammar, max_tokens, use_speculation == JNI_TRUE ? 1 : 0, cb_ptr, &cb_ctx, out_buf, sizeof(out_buf));
     env->ReleaseStringUTFChars(prompt_utf8, prompt);
     if (grammar) env->ReleaseStringUTFChars(grammar_gbnf, grammar);
     if (n < 0) {

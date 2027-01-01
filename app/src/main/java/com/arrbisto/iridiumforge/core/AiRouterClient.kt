@@ -19,11 +19,18 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    private val kernelSystemPrompt = """
-        You are the Iridium Forge Co-Pilot specializing in direct-to-silicon ARM64 NEON IRIDIUM (.ir -> 16B .irx -> .irb).
-        Sigils: % scalar (f/d/i/u/b), # 128-bit NEON (f/d/i/h/b), @ :noalias pointer.
-        Keep explanations concise, include fenced ```ir code blocks when writing kernels, and never emit raw secrets.
-    """.trimIndent()
+    companion object {
+        val SLOT_1_KERNEL_SYSTEM_PROMPT: String = """
+            You are the Iridium Forge Co-Pilot specializing in direct-to-silicon ARM64 NEON IRIDIUM (.ir -> 16B .irx -> .irb).
+            Sigils: % scalar (f/d/i/u/b), # 128-bit NEON (f/d/i/h/b), @ :noalias pointer.
+            Keep explanations concise, include fenced ```ir code blocks when writing kernels, and never emit raw secrets.
+        """.trimIndent()
+
+        val SLOT_1_KERNEL_CHATML: String
+            get() = "<|im_start|>system\n${SLOT_1_KERNEL_SYSTEM_PROMPT}<|im_end|>\n"
+    }
+
+    private val kernelSystemPrompt = SLOT_1_KERNEL_SYSTEM_PROMPT
 
     private val emptyThinkRegex = Regex("<think>\\s*</think>\\s*", RegexOption.IGNORE_CASE)
     private val trailingEmptyThinkRegex = Regex("<think>\\s*$", RegexOption.IGNORE_CASE)
@@ -68,35 +75,32 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
             val activeModelName = ForgeRuntimeState.snapshot.value.modelName
             val suppressQwen3Thinking = activeModelName.contains("qwen3", ignoreCase = true) &&
                 !userPrompt.contains("/think", ignoreCase = true)
-            val systemBlock = buildString {
-                if (suppressQwen3Thinking) {
-                    appendLine("/no_think")
-                }
-                append(kernelSystemPrompt)
-                if (contextHint.isNotBlank()) {
-                    append("\n\nRelevant local RAG context:\n")
-                    append(contextHint)
-                }
-            }
             val userBlock = buildString {
                 if (suppressQwen3Thinking && !userPrompt.startsWith("/no_think", ignoreCase = true)) {
                     appendLine("/no_think")
                 }
+                if (contextHint.isNotBlank()) {
+                    appendLine("Relevant local RAG context:")
+                    appendLine(contextHint)
+                    appendLine()
+                }
                 if (!attachmentSummary.isNullOrBlank()) appendLine("Attachment: $attachmentSummary")
                 append(userPrompt)
             }
+            // Keep SLOT_1_KERNEL byte-identical so llama_runtime keeps positions 0..kernel_token_count-1 pinned.
             val llamaPrompt = buildString {
-                append("<|im_start|>system\n")
-                append(systemBlock)
-                append("<|im_end|>\n<|im_start|>user\n")
+                append(SLOT_1_KERNEL_CHATML)
+                append("<|im_start|>user\n")
                 append(userBlock)
                 append("<|im_end|>\n<|im_start|>assistant\n")
             }
             val streamed = StringBuilder()
+            // Skip speculative draft model overhead on short conversational Chat turns
             val nativeReply = IridiumNativeBridge.generateLlamaStream(
                 prompt = llamaPrompt,
                 grammarGbnf = null,
                 maxTokens = 384,
+                useSpeculation = false,
                 listener = object : TokenStreamListener {
                     override fun onToken(piece: String, tokensPerSec: Float) {
                         if (piece.isNotEmpty()) {

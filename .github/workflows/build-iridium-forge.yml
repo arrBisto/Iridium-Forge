@@ -93,6 +93,9 @@ jobs:
             -DCMAKE_USE_PTHREADS_INIT=1 \
             -DTHREADS_PREFER_PTHREAD_FLAG=ON \
             -DBUILD_SHARED_LIBS=OFF \
+            -DGGML_NATIVE=OFF \
+            -DGGML_CPU_ARM_ARCH="armv8.2-a+dotprod+fp16" \
+            -DGGML_OPENMP=OFF \
             -DFORGE_FETCH_UPSTREAM=ON \
             -DFORGE_ENABLE_LLAMA=ON \
             -DFORGE_ENABLE_OPENCL=OFF \

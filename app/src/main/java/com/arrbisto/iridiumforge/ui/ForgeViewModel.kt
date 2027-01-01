@@ -181,6 +181,7 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
             application.filesDir.absolutePath,
             application.cacheDir.absolutePath,
         )
+        IridiumNativeBridge.pinKernelPrompt(AiRouterClient.SLOT_1_KERNEL_CHATML)
         val initialLlamaStatus = IridiumNativeBridge.llamaStatus()
         _llamaStatus.value = initialLlamaStatus
         ForgeRuntimeState.updateStatus(initialLlamaStatus)
@@ -845,13 +846,21 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val baseStatus = IridiumNativeBridge.llamaStatus()
-        val draftNote = when {
-            draft != null && !draftDirectPath.isNullOrBlank() -> " · draft: ${draft.name}"
-            draft != null -> " · draft: ${draft.name} (SAF)"
-            else -> ""
-        }
         if (rc == 0) {
-            val statusMsg = "${primary.name} ($baseStatus, via $loadSource)$draftNote"
+            val draftRc = if (!draftDirectPath.isNullOrBlank()) {
+                IridiumNativeBridge.loadDraftModel(draftDirectPath)
+            } else {
+                IridiumNativeBridge.unloadDraftModel()
+                0
+            }
+            val activeBaseStatus = IridiumNativeBridge.llamaStatus()
+            val draftSuffix = when {
+                draft != null && !draftDirectPath.isNullOrBlank() && draftRc == 0 -> " · draft: ${draft.name} (Forge spec)"
+                draft != null && !draftDirectPath.isNullOrBlank() -> " · draft skipped (rc=$draftRc)"
+                draft != null -> " · draft: ${draft.name} (SAF)"
+                else -> ""
+            }
+            val statusMsg = "${primary.name} ($activeBaseStatus, via $loadSource)$draftSuffix"
             _llamaStatus.value = statusMsg
             ForgeRuntimeState.markLoaded(
                 modelName = primary.name,
