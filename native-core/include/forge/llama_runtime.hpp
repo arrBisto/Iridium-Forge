@@ -15,6 +15,7 @@ public:
     LlamaRuntime(const LlamaRuntime&) = delete;
     LlamaRuntime& operator=(const LlamaRuntime&) = delete;
 
+    void set_cache_dir(const char* cache_dir) noexcept;
     int load_model(const char* model_path, int n_ctx, int n_threads, int n_gpu_layers) noexcept;
     void unload_model() noexcept;
     bool is_loaded() const noexcept;
@@ -43,6 +44,11 @@ private:
     int n_threads_;
     int n_ctx_;
     bool backend_initialized_;
+    bool kv_rm_supported_;
+    uint64_t model_path_hash_;
+    uint64_t pinned_kernel_hash_;
+    int pinned_kernel_tokens_;
+    char cache_dir_[256];
     char status_[512];
 };
 

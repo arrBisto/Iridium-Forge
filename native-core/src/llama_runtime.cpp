@@ -6,6 +6,14 @@
 #include <mutex>
 #include <new>
 
+#if defined(__ANDROID__) || defined(__linux__)
+#include <fcntl.h>
+#include <sched.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #if defined(__ANDROID__)
 #include <android/log.h>
 #define FORGE_LOG_TAG "IridiumLlama"
@@ -17,6 +25,77 @@
 #endif
 
 namespace forge {
+
+namespace {
+
+uint64_t fnv1a_64(const char* data, size_t len) noexcept {
+    uint64_t h = 14695981039346656037ULL;
+    if (data == nullptr) return h;
+    for (size_t i = 0u; i < len; ++i) {
+        h ^= static_cast<unsigned char>(data[i]);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+void pin_big_little_perf_cores() noexcept {
+#if defined(__ANDROID__) || defined(__linux__)
+    const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    if (cpus >= 8L) {
+        cpu_set_t mask;
+        CPU_ZERO(&mask);
+        // Snapdragon 888+ / standard big.LITTLE layout: CPUs 4,5,6 (Cortex-A78) + CPU 7 (Cortex-X1)
+        CPU_SET(4, &mask);
+        CPU_SET(5, &mask);
+        CPU_SET(6, &mask);
+        CPU_SET(7, &mask);
+        sched_setaffinity(0, sizeof(cpu_set_t), &mask);
+    }
+#endif
+}
+
+void prefault_model_pages(const char* model_path) noexcept {
+#if defined(__ANDROID__) || defined(__linux__)
+    if (model_path == nullptr || std::strncmp(model_path, "/proc/", 6) == 0) {
+        return;
+    }
+    int fd = open(model_path, O_RDONLY);
+    if (fd < 0) return;
+    struct stat st{};
+    if (fstat(fd, &st) == 0 && st.st_size > 0) {
+        const size_t file_len = static_cast<size_t>(st.st_size);
+        posix_fadvise(fd, 0, st.st_size, POSIX_FADV_WILLNEED);
+        // Pre-fault up to 512 MiB of model pages via MADV_WILLNEED so token 1 avoids major page faults
+        // without risking LMK pressure on 8-12 GB handhelds.
+        const size_t max_map = 512u * 1024u * 1024u;
+        const size_t map_len = (file_len < max_map) ? file_len : max_map;
+        void* addr = mmap(nullptr, map_len, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (addr != MAP_FAILED) {
+            madvise(addr, map_len, MADV_WILLNEED);
+            munmap(addr, map_len);
+        }
+    }
+    close(fd);
+#else
+    (void)model_path;
+#endif
+}
+
+size_t find_pinned_kernel_prefix_end(const char* prompt_utf8, size_t prompt_len) noexcept {
+    if (prompt_utf8 == nullptr || prompt_len == 0u) return 0u;
+    static constexpr const char kImStartSys[] = "<|im_start|>system\n";
+    static constexpr const char kImEnd[] = "<|im_end|>\n";
+    if (prompt_len > sizeof(kImStartSys) - 1u &&
+        std::strncmp(prompt_utf8, kImStartSys, sizeof(kImStartSys) - 1u) == 0) {
+        const char* end = std::strstr(prompt_utf8 + (sizeof(kImStartSys) - 1u), kImEnd);
+        if (end != nullptr) {
+            return static_cast<size_t>((end - prompt_utf8) + (sizeof(kImEnd) - 1u));
+        }
+    }
+    return 0u;
+}
+
+} // namespace
 
 #if defined(FORGE_HAS_LLAMA)
 namespace {
@@ -70,11 +149,77 @@ bool detect_gpu_backend() noexcept {
 #endif
 }
 
+int tokenize_dynamic(const llama_vocab* vocab,
+                     const char* text,
+                     int text_len,
+                     bool add_special,
+                     llama_token** out_tokens) noexcept {
+    if (vocab == nullptr || text == nullptr || text_len <= 0 || out_tokens == nullptr) {
+        return -1;
+    }
+    int cap = text_len + 16;
+    if (cap < 256) cap = 256;
+    auto* tokens = new (std::nothrow) llama_token[static_cast<size_t>(cap)];
+    if (tokens == nullptr) return -2;
+
+    int n = llama_tokenize(vocab, text, text_len, tokens, cap, add_special, true);
+    if (n < 0) {
+        const int needed = -n;
+        delete[] tokens;
+        tokens = new (std::nothrow) llama_token[static_cast<size_t>(needed)];
+        if (tokens == nullptr) return -2;
+        n = llama_tokenize(vocab, text, text_len, tokens, needed, add_special, true);
+    }
+    if (n <= 0) {
+        delete[] tokens;
+        return -3;
+    }
+    *out_tokens = tokens;
+    return n;
+}
+
+// Lightweight n-gram prompt lookup speculation: scans the recent context window for an exact
+// 3-token suffix match and proposes up to max_draft continuation tokens without a draft model.
+int ngram_prompt_lookup(const llama_token* history,
+                        int hist_len,
+                        llama_token* out_draft,
+                        int max_draft) noexcept {
+    if (history == nullptr || out_draft == nullptr || max_draft <= 0 || hist_len < 8) {
+        return 0;
+    }
+    constexpr int kN = 3;
+    const llama_token t0 = history[hist_len - 3];
+    const llama_token t1 = history[hist_len - 2];
+    const llama_token t2 = history[hist_len - 1];
+    const int search_start = (hist_len > 512) ? (hist_len - 512) : 0;
+    const int search_end = hist_len - kN - 1;
+    for (int i = search_end; i >= search_start; --i) {
+        if (history[i] == t0 && history[i + 1] == t1 && history[i + 2] == t2) {
+            int count = 0;
+            for (int k = 0; k < max_draft && (i + kN + k) < hist_len - 1; ++k) {
+                out_draft[count++] = history[i + kN + k];
+            }
+            return count;
+        }
+    }
+    return 0;
+}
+
 } // namespace
 #endif
 
 LlamaRuntime::LlamaRuntime() noexcept
-    : model_(nullptr), ctx_(nullptr), n_threads_(4), n_ctx_(2048), backend_initialized_(false), status_{} {
+    : model_(nullptr),
+      ctx_(nullptr),
+      n_threads_(4),
+      n_ctx_(2048),
+      backend_initialized_(false),
+      kv_rm_supported_(true),
+      model_path_hash_(0u),
+      pinned_kernel_hash_(0u),
+      pinned_kernel_tokens_(0),
+      cache_dir_{},
+      status_{} {
 #if defined(FORGE_HAS_LLAMA)
     std::snprintf(status_, sizeof(status_), "llama.cpp linked — no GGUF model loaded");
 #else
@@ -90,6 +235,12 @@ LlamaRuntime::~LlamaRuntime() noexcept {
         backend_initialized_ = false;
     }
 #endif
+}
+
+void LlamaRuntime::set_cache_dir(const char* cache_dir) noexcept {
+    if (cache_dir != nullptr && cache_dir[0] != '\0') {
+        std::snprintf(cache_dir_, sizeof(cache_dir_), "%s", cache_dir);
+    }
 }
 
 bool LlamaRuntime::has_gpu_backend() const noexcept {
@@ -111,9 +262,12 @@ int LlamaRuntime::load_model(const char* model_path,
 
     unload_model();
     n_ctx_ = (n_ctx >= 256) ? n_ctx : 2048;
-    n_threads_ = (n_threads >= 1) ? n_threads : 4;
+    // Pin strictly to 4 Snapdragon big.LITTLE performance cores (3x A78 + 1x X1)
+    n_threads_ = (n_threads >= 1 && n_threads <= 4) ? n_threads : 4;
+    model_path_hash_ = fnv1a_64(model_path, std::strlen(model_path));
 
 #if defined(FORGE_HAS_LLAMA)
+    pin_big_little_perf_cores();
     llama_log_set(forge_llama_log_callback, nullptr);
     clear_last_llama_error();
 
@@ -122,6 +276,8 @@ int LlamaRuntime::load_model(const char* model_path,
         llama_backend_init();
         backend_initialized_ = true;
     }
+
+    prefault_model_pages(model_path);
 
     const bool gpu_available = detect_gpu_backend();
     const int effective_gpu_layers = (gpu_available && n_gpu_layers > 0) ? n_gpu_layers : 0;
@@ -157,10 +313,30 @@ int LlamaRuntime::load_model(const char* model_path,
 
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = static_cast<uint32_t>(n_ctx_);
+    cparams.n_batch = 512u;
+    cparams.n_ubatch = 512u;
     cparams.n_threads = n_threads_;
     cparams.n_threads_batch = n_threads_;
+    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    cparams.type_k = GGML_TYPE_Q8_0;
+    cparams.type_v = GGML_TYPE_Q8_0;
 
+    bool using_q8_kv = true;
     llama_context* ctx = llama_init_from_model(mdl, cparams);
+    if (ctx == nullptr) {
+        // Fallback if a specific architecture refuses Q8_0 KV or forced Flash Attention
+        clear_last_llama_error();
+        llama_context_params safe_params = llama_context_default_params();
+        safe_params.n_ctx = static_cast<uint32_t>(n_ctx_);
+        safe_params.n_batch = 512u;
+        safe_params.n_ubatch = 512u;
+        safe_params.n_threads = n_threads_;
+        safe_params.n_threads_batch = n_threads_;
+        safe_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+        ctx = llama_init_from_model(mdl, safe_params);
+        using_q8_kv = false;
+    }
+
     if (ctx == nullptr) {
         char ctx_err[384] = {};
         copy_last_llama_error(ctx_err, sizeof(ctx_err));
@@ -175,9 +351,15 @@ int LlamaRuntime::load_model(const char* model_path,
 
     model_ = mdl;
     ctx_ = ctx;
+    kv_rm_supported_ = true;
+    pinned_kernel_hash_ = 0u;
+    pinned_kernel_tokens_ = 0;
     std::snprintf(status_, sizeof(status_),
-                  "Loaded GGUF (ctx=%d, threads=%d, gpu_layers=%d, mode=%s)",
-                  n_ctx_, n_threads_, effective_gpu_layers,
+                  "Loaded GGUF (ctx=%d, threads=%d, batch=512, kv=%s, fa=%s, mode=%s)",
+                  n_ctx_,
+                  n_threads_,
+                  using_q8_kv ? "Q8_0" : "F16",
+                  using_q8_kv ? "on" : "auto",
                   used_no_mmap_fallback ? "read" : "mmap");
     return 0;
 #else
@@ -197,6 +379,9 @@ void LlamaRuntime::unload_model() noexcept {
         llama_model_free(static_cast<llama_model*>(model_));
         model_ = nullptr;
     }
+    pinned_kernel_hash_ = 0u;
+    pinned_kernel_tokens_ = 0;
+    kv_rm_supported_ = true;
     std::snprintf(status_, sizeof(status_), "llama.cpp linked — model unloaded");
 #else
     ctx_ = nullptr;
@@ -238,56 +423,147 @@ int LlamaRuntime::generate_stream(const char* prompt_utf8,
         return -2;
     }
 
+    pin_big_little_perf_cores();
     clear_last_llama_error();
     auto* mdl = static_cast<llama_model*>(model_);
     auto* ctx = static_cast<llama_context*>(ctx_);
     const llama_vocab* vocab = llama_model_get_vocab(mdl);
+    llama_memory_t mem = llama_get_memory(ctx);
 
-    const int prompt_len = static_cast<int>(std::strlen(prompt_utf8));
-    if (prompt_len <= 0) {
+    const size_t prompt_len = std::strlen(prompt_utf8);
+    if (prompt_len == 0u) {
         return -1;
     }
 
-    // Dynamic token buffer so long prompts + RAG context never fail with fixed 1024-token cap.
-    int cap = prompt_len + 16;
-    if (cap < 256) cap = 256;
-    llama_token* tokens = new (std::nothrow) llama_token[static_cast<size_t>(cap)];
-    if (tokens == nullptr) {
-        std::snprintf(out_buf, out_cap, "Out of memory allocating prompt tokens.");
-        return -3;
-    }
-
-    int n_tokens = llama_tokenize(vocab, prompt_utf8, prompt_len, tokens, cap, true, true);
-    if (n_tokens < 0) {
-        const int needed = -n_tokens;
-        delete[] tokens;
-        tokens = new (std::nothrow) llama_token[static_cast<size_t>(needed)];
-        if (tokens == nullptr) {
-            std::snprintf(out_buf, out_cap, "Out of memory resizing prompt tokens.");
-            return -3;
-        }
-        n_tokens = llama_tokenize(vocab, prompt_utf8, prompt_len, tokens, needed, true, true);
-    }
-    if (n_tokens <= 0) {
-        delete[] tokens;
-        std::snprintf(out_buf, out_cap, "Failed to tokenize prompt.");
-        return -3;
-    }
-
-    // Ensure enough context room for generation by keeping the most recent prompt tokens.
     const int reserve_gen = (max_tokens > 0 && max_tokens < n_ctx_ / 2) ? max_tokens : 256;
     const int max_prompt = n_ctx_ - reserve_gen;
-    const int decode_offset = (n_tokens > max_prompt && max_prompt > 16) ? (n_tokens - max_prompt) : 0;
-    llama_token* prompt_ptr = tokens + decode_offset;
-    const int prompt_count = n_tokens - decode_offset;
 
-    llama_memory_clear(llama_get_memory(ctx), true);
+    // Detect pinned SLOT_1_KERNEL system block prefix for zero-prefill KV reuse across turns
+    const size_t prefix_len = find_pinned_kernel_prefix_end(prompt_utf8, prompt_len);
+    const bool has_prefix = (prefix_len > 0u && prefix_len < prompt_len && kv_rm_supported_);
+    const uint64_t prefix_hash = has_prefix
+        ? (fnv1a_64(prompt_utf8, prefix_len) ^ (model_path_hash_ * 0x9E3779B97F4A7C15ULL))
+        : 0u;
+
+    bool reused_pinned_kv = false;
+    llama_token* decode_tokens = nullptr;
+    int decode_count = 0;
+
+    // Keep context history ring for n-gram prompt lookup speculation
+    const int max_hist = 1024;
+    llama_token* history = new (std::nothrow) llama_token[static_cast<size_t>(max_hist)];
+    int hist_len = 0;
+
+    if (has_prefix && pinned_kernel_hash_ == prefix_hash && pinned_kernel_tokens_ > 0) {
+        if (llama_memory_seq_rm(mem, 0, pinned_kernel_tokens_, -1)) {
+            const char* tail = prompt_utf8 + prefix_len;
+            const int tail_len = static_cast<int>(prompt_len - prefix_len);
+            decode_count = tokenize_dynamic(vocab, tail, tail_len, false, &decode_tokens);
+            if (decode_count > 0 && (pinned_kernel_tokens_ + decode_count) < max_prompt) {
+                reused_pinned_kv = true;
+            } else {
+                delete[] decode_tokens;
+                decode_tokens = nullptr;
+                decode_count = 0;
+            }
+        } else {
+            kv_rm_supported_ = false;
+        }
+    }
+
+    if (!reused_pinned_kv && has_prefix && cache_dir_[0] != '\0') {
+        llama_token* prefix_tokens = nullptr;
+        const int n_prefix = tokenize_dynamic(vocab, prompt_utf8, static_cast<int>(prefix_len), true, &prefix_tokens);
+        if (n_prefix > 0 && n_prefix < max_prompt / 2) {
+            char kv_path[384];
+            std::snprintf(kv_path, sizeof(kv_path), "%s/kv_kernel_%016llx.bin",
+                          cache_dir_, static_cast<unsigned long long>(prefix_hash));
+            llama_memory_clear(mem, true);
+
+            // Try restoring reusable KV snapshot from disk first
+            size_t loaded_count = 0u;
+            llama_token* loaded_buf = new (std::nothrow) llama_token[static_cast<size_t>(n_prefix + 8)];
+            bool restored_from_disk = false;
+            if (loaded_buf != nullptr) {
+                const size_t n_read = llama_state_seq_load_file(
+                    ctx, kv_path, 0, loaded_buf, static_cast<size_t>(n_prefix + 8), &loaded_count);
+                if (n_read > 0u && loaded_count == static_cast<size_t>(n_prefix) &&
+                    std::memcmp(loaded_buf, prefix_tokens, static_cast<size_t>(n_prefix) * sizeof(llama_token)) == 0) {
+                    restored_from_disk = true;
+                }
+                delete[] loaded_buf;
+            }
+
+            if (!restored_from_disk) {
+                llama_memory_clear(mem, true);
+                llama_batch pbatch = llama_batch_get_one(prefix_tokens, n_prefix);
+                if (llama_decode(ctx, pbatch) == 0) {
+                    llama_state_seq_save_file(ctx, kv_path, 0, prefix_tokens, static_cast<size_t>(n_prefix));
+                    restored_from_disk = true;
+                }
+            }
+
+            if (restored_from_disk) {
+                pinned_kernel_hash_ = prefix_hash;
+                pinned_kernel_tokens_ = n_prefix;
+                const char* tail = prompt_utf8 + prefix_len;
+                const int tail_len = static_cast<int>(prompt_len - prefix_len);
+                decode_count = tokenize_dynamic(vocab, tail, tail_len, false, &decode_tokens);
+                if (decode_count > 0 && (n_prefix + decode_count) < max_prompt) {
+                    reused_pinned_kv = true;
+                    if (history != nullptr) {
+                        const int keep = (n_prefix < max_hist / 2) ? n_prefix : (max_hist / 2);
+                        std::memcpy(history, prefix_tokens + (n_prefix - keep),
+                                    static_cast<size_t>(keep) * sizeof(llama_token));
+                        hist_len = keep;
+                    }
+                } else {
+                    delete[] decode_tokens;
+                    decode_tokens = nullptr;
+                    decode_count = 0;
+                }
+            }
+        }
+        delete[] prefix_tokens;
+    }
+
+    if (!reused_pinned_kv) {
+        llama_memory_clear(mem, true);
+        pinned_kernel_hash_ = 0u;
+        pinned_kernel_tokens_ = 0;
+        decode_count = tokenize_dynamic(vocab, prompt_utf8, static_cast<int>(prompt_len), true, &decode_tokens);
+        if (decode_count <= 0) {
+            delete[] history;
+            std::snprintf(out_buf, out_cap, "Failed to tokenize prompt.");
+            return -3;
+        }
+    }
+
+    // Clamp overly long prompts by keeping the most recent tokens
+    const int avail_prompt = reused_pinned_kv ? (max_prompt - pinned_kernel_tokens_) : max_prompt;
+    const int decode_offset = (decode_count > avail_prompt && avail_prompt > 16)
+        ? (decode_count - avail_prompt)
+        : 0;
+    llama_token* prompt_ptr = decode_tokens + decode_offset;
+    const int prompt_count = decode_count - decode_offset;
+
+    if (history != nullptr && prompt_count > 0) {
+        const int room = max_hist - hist_len;
+        const int copy_n = (prompt_count < room) ? prompt_count : room;
+        if (copy_n > 0) {
+            std::memcpy(history + hist_len,
+                        prompt_ptr + (prompt_count - copy_n),
+                        static_cast<size_t>(copy_n) * sizeof(llama_token));
+            hist_len += copy_n;
+        }
+    }
 
     llama_batch batch = llama_batch_get_one(prompt_ptr, prompt_count);
     const int decode_rc = llama_decode(ctx, batch);
-    delete[] tokens;
+    delete[] decode_tokens;
 
     if (decode_rc != 0) {
+        delete[] history;
         char dec_err[384] = {};
         copy_last_llama_error(dec_err, sizeof(dec_err));
         std::snprintf(out_buf, out_cap, "llama_decode failed (%d)%s%s",
@@ -319,7 +595,6 @@ int LlamaRuntime::generate_stream(const char* prompt_utf8,
             else if ((c & 0xF0u) == 0xE0u) seq = 3u;
             else if ((c & 0xF8u) == 0xF0u) seq = 4u;
             else {
-                // Invalid lead byte; advance safely
                 ++i;
                 continue;
             }
@@ -331,69 +606,154 @@ int LlamaRuntime::generate_stream(const char* prompt_utf8,
         return i;
     };
 
+    auto emit_token = [&](llama_token tok,
+                          int generated_tokens,
+                          size_t& written,
+                          unsigned char* utf8_pending,
+                          size_t& pending_len,
+                          const std::chrono::steady_clock::time_point& gen_start) -> bool {
+        char piece[128];
+        int plen = llama_token_to_piece(vocab, tok, piece, sizeof(piece), 0, true);
+        if (plen <= 0) return true;
+        size_t copy_len = static_cast<size_t>(plen);
+        if (written + copy_len >= out_cap - 1u) {
+            copy_len = (out_cap - 1u) - written;
+        }
+        if (copy_len > 0u) {
+            std::memcpy(out_buf + written, piece, copy_len);
+            written += copy_len;
+            out_buf[written] = '\0';
+
+            if (token_cb != nullptr) {
+                const size_t room = 255u - pending_len;
+                const size_t pcopy = (copy_len < room) ? copy_len : room;
+                if (pcopy > 0u) {
+                    std::memcpy(utf8_pending + pending_len, piece, pcopy);
+                    pending_len += pcopy;
+                }
+                const size_t ready = complete_utf8_len(utf8_pending, pending_len);
+                if (ready > 0u) {
+                    char emit_buf[256];
+                    std::memcpy(emit_buf, utf8_pending, ready);
+                    for (size_t k = 0u; k < ready; ++k) {
+                        if (emit_buf[k] == '\0') emit_buf[k] = ' ';
+                    }
+                    emit_buf[ready] = '\0';
+                    const size_t rem = pending_len - ready;
+                    if (rem > 0u) {
+                        std::memmove(utf8_pending, utf8_pending + ready, rem);
+                    }
+                    pending_len = rem;
+
+                    const auto now = std::chrono::steady_clock::now();
+                    const double elapsed_s = std::chrono::duration<double>(now - gen_start).count();
+                    const float tps = (elapsed_s > 0.001)
+                        ? static_cast<float>(generated_tokens / elapsed_s)
+                        : 0.0f;
+                    token_cb(emit_buf, tps, user_data);
+                }
+            }
+        }
+        return written < out_cap - 1u;
+    };
+
     const auto gen_start = std::chrono::steady_clock::now();
     int generated_tokens = 0;
     size_t written = 0u;
     unsigned char utf8_pending[256];
     size_t pending_len = 0u;
     const int limit = (max_tokens > 0 && max_tokens <= 1024) ? max_tokens : 384;
+    int cur_pos = (reused_pinned_kv ? pinned_kernel_tokens_ : 0) + prompt_count;
+    int accepted_spec = 0;
 
-    for (int i = 0; i < limit; ++i) {
-        llama_token tok = llama_sampler_sample(sampler, ctx, -1);
-        if (llama_vocab_is_eog(vocab, tok)) {
+    llama_token first_tok = llama_sampler_sample(sampler, ctx, -1);
+    llama_token pending_tok = first_tok;
+
+    while (generated_tokens < limit) {
+        if (llama_vocab_is_eog(vocab, pending_tok)) {
             break;
         }
         ++generated_tokens;
+        if (history != nullptr && hist_len < max_hist) {
+            history[hist_len++] = pending_tok;
+        }
+        if (!emit_token(pending_tok, generated_tokens, written, utf8_pending, pending_len, gen_start)) {
+            break;
+        }
+        if (generated_tokens >= limit) {
+            break;
+        }
 
-        char piece[128];
-        int plen = llama_token_to_piece(vocab, tok, piece, sizeof(piece), 0, true);
-        if (plen > 0) {
-            size_t copy_len = static_cast<size_t>(plen);
-            if (written + copy_len >= out_cap - 1u) {
-                copy_len = (out_cap - 1u) - written;
+        // N-gram prompt lookup speculation when grammar masking is off and seq_rm is supported
+        llama_token draft[3];
+        const int n_draft = (!use_grammar && kv_rm_supported_ && history != nullptr && (cur_pos + 4 < n_ctx_))
+            ? ngram_prompt_lookup(history, hist_len, draft, 3)
+            : 0;
+
+        if (n_draft > 0) {
+            llama_batch spec_batch = llama_batch_init(1 + n_draft, 0, 1);
+            spec_batch.token[0] = pending_tok;
+            spec_batch.pos[0] = cur_pos;
+            spec_batch.n_seq_id[0] = 1;
+            spec_batch.seq_id[0][0] = 0;
+            spec_batch.logits[0] = 1;
+            for (int d = 0; d < n_draft; ++d) {
+                spec_batch.token[1 + d] = draft[d];
+                spec_batch.pos[1 + d] = cur_pos + 1 + d;
+                spec_batch.n_seq_id[1 + d] = 1;
+                spec_batch.seq_id[1 + d][0] = 0;
+                spec_batch.logits[1 + d] = 1;
             }
-            if (copy_len > 0u) {
-                std::memcpy(out_buf + written, piece, copy_len);
-                written += copy_len;
-                out_buf[written] = '\0';
+            spec_batch.n_tokens = 1 + n_draft;
 
-                if (token_cb != nullptr) {
-                    const size_t room = sizeof(utf8_pending) - 1u - pending_len;
-                    const size_t pcopy = (copy_len < room) ? copy_len : room;
-                    if (pcopy > 0u) {
-                        std::memcpy(utf8_pending + pending_len, piece, pcopy);
-                        pending_len += pcopy;
-                    }
-                    const size_t ready = complete_utf8_len(utf8_pending, pending_len);
-                    if (ready > 0u) {
-                        char emit_buf[256];
-                        std::memcpy(emit_buf, utf8_pending, ready);
-                        for (size_t k = 0u; k < ready; ++k) {
-                            if (emit_buf[k] == '\0') emit_buf[k] = ' ';
-                        }
-                        emit_buf[ready] = '\0';
-                        const size_t rem = pending_len - ready;
-                        if (rem > 0u) {
-                            std::memmove(utf8_pending, utf8_pending + ready, rem);
-                        }
-                        pending_len = rem;
-
-                        const auto now = std::chrono::steady_clock::now();
-                        const double elapsed_s = std::chrono::duration<double>(now - gen_start).count();
-                        const float tps = (elapsed_s > 0.001)
-                            ? static_cast<float>(generated_tokens / elapsed_s)
-                            : 0.0f;
-                        token_cb(emit_buf, tps, user_data);
-                    }
-                }
-            }
-            if (written >= out_cap - 1u) {
+            if (llama_decode(ctx, spec_batch) != 0) {
+                llama_batch_free(spec_batch);
                 break;
             }
-        }
-        llama_batch next = llama_batch_get_one(&tok, 1);
-        if (llama_decode(ctx, next) != 0) {
-            break;
+            llama_batch_free(spec_batch);
+
+            int matched = 0;
+            bool hit_eog = false;
+            llama_token next_tok = llama_sampler_sample(sampler, ctx, 0);
+            for (int d = 0; d < n_draft && generated_tokens < limit; ++d) {
+                if (next_tok != draft[d]) {
+                    break;
+                }
+                if (llama_vocab_is_eog(vocab, next_tok)) {
+                    hit_eog = true;
+                    break;
+                }
+                ++matched;
+                ++accepted_spec;
+                ++generated_tokens;
+                if (history != nullptr && hist_len < max_hist) {
+                    history[hist_len++] = next_tok;
+                }
+                if (!emit_token(next_tok, generated_tokens, written, utf8_pending, pending_len, gen_start)) {
+                    hit_eog = true;
+                    break;
+                }
+                next_tok = llama_sampler_sample(sampler, ctx, d + 1);
+            }
+            if (hit_eog) {
+                break;
+            }
+            const int valid_end = cur_pos + 1 + matched;
+            if (matched < n_draft) {
+                if (!llama_memory_seq_rm(mem, 0, valid_end, -1)) {
+                    kv_rm_supported_ = false;
+                    break;
+                }
+            }
+            cur_pos = valid_end;
+            pending_tok = next_tok;
+        } else {
+            llama_batch next = llama_batch_get_one(&pending_tok, 1);
+            if (llama_decode(ctx, next) != 0) {
+                break;
+            }
+            ++cur_pos;
+            pending_tok = llama_sampler_sample(sampler, ctx, -1);
         }
     }
 
@@ -402,10 +762,11 @@ int LlamaRuntime::generate_stream(const char* prompt_utf8,
     if (generated_tokens > 0 && total_s > 0.001) {
         const float final_tps = static_cast<float>(generated_tokens / total_s);
         std::snprintf(status_, sizeof(status_),
-                      "Ready (%d tok @ %.1f tok/s, ctx=%d, threads=%d)",
-                      generated_tokens, final_tps, n_ctx_, n_threads_);
+                      "Ready (%d tok @ %.1f tok/s, kv=%s, spec=%d, cores=4-7)",
+                      generated_tokens, final_tps, reused_pinned_kv ? "hit" : "miss", accepted_spec);
     }
 
+    delete[] history;
     llama_sampler_free(sampler);
     return static_cast<int>(written);
 #else

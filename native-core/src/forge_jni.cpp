@@ -85,7 +85,8 @@ forge::KokoroVoiceEngine g_voice_engine;
 forge::LlamaRuntime g_llama_runtime;
 }
 
-extern "C" int forge_runtime_init(const char* /*files_dir*/, const char* /*cache_dir*/) {
+extern "C" int forge_runtime_init(const char* /*files_dir*/, const char* cache_dir) {
+    g_llama_runtime.set_cache_dir(cache_dir);
     return 0;
 }
 

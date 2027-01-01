@@ -355,12 +355,18 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectPrimaryModel(model: GgufModelItem) {
         _selectedPrimaryModel.value = model
+        val matchedDraft = GgufModelScanner.pickDefaultDraft(
+            models = _availableModels.value,
+            primaryUri = model.uriString,
+            persistedUri = "",
+        )
+        _selectedDraftModel.value = matchedDraft
         viewModelScope.launch {
             settingsStore.setPrimaryModel(model.uriString, model.name)
-            if (_selectedDraftModel.value?.uriString == model.uriString) {
-                _selectedDraftModel.value = null
-                settingsStore.setDraftModel("", "")
-            }
+            settingsStore.setDraftModel(
+                matchedDraft?.uriString.orEmpty(),
+                matchedDraft?.name.orEmpty(),
+            )
         }
     }
 
@@ -392,9 +398,7 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
         if (primary != null) {
             settingsStore.setPrimaryModel(primary.uriString, primary.name)
         }
-        if (draft != null) {
-            settingsStore.setDraftModel(draft.uriString, draft.name)
-        }
+        settingsStore.setDraftModel(draft?.uriString.orEmpty(), draft?.name.orEmpty())
         if (showToast) {
             emitToast(
                 if (models.isEmpty()) "No .gguf files found in selected folder"

@@ -117,21 +117,61 @@ object GgufModelScanner {
         return models.first()
     }
 
+    private val PARAM_BILLIONS_REGEX = Regex("(?<![a-z0-9])(\\d+(?:\\.\\d+)?)\\s*b(?![a-z0-9])", RegexOption.IGNORE_CASE)
+
+    fun detectModelFamily(name: String): String? {
+        val norm = name.lowercase(Locale.US)
+            .replace('_', '-')
+            .replace(Regex("\\s+"), "-")
+        return when {
+            norm.contains("qwen3.5") || norm.contains("qwen3-5") || norm.contains("qwen35") -> "qwen3.5"
+            norm.contains("qwen2.5") || norm.contains("qwen2-5") || norm.contains("qwen25") -> "qwen2.5"
+            norm.contains("gemma-4") || norm.contains("gemma4") -> "gemma-4"
+            norm.contains("llama-3") || norm.contains("llama3") -> "llama-3"
+            norm.contains("deepseek") -> "deepseek"
+            norm.contains("mistral") -> "mistral"
+            norm.contains(Regex("(?<![a-z0-9])phi(?:-?\\d+)?(?![a-z0-9])")) -> "phi"
+            else -> null
+        }
+    }
+
+    fun detectParamBillions(name: String): Float? {
+        val match = PARAM_BILLIONS_REGEX.find(name) ?: return null
+        return match.groupValues.getOrNull(1)?.toFloatOrNull()
+    }
+
+    private fun isValidDraftForPrimary(primary: GgufModelItem, candidate: GgufModelItem): Boolean {
+        if (candidate.uriString == primary.uriString) return false
+        val candLower = candidate.name.lowercase(Locale.US)
+        if (candLower.contains("mmproj")) return false
+
+        val primaryFamily = detectModelFamily(primary.name) ?: return false
+        val candFamily = detectModelFamily(candidate.name) ?: return false
+        if (candFamily != primaryFamily) return false
+
+        val candParams = detectParamBillions(candidate.name)
+        if (candParams != null) {
+            return candParams <= 2.0f
+        }
+        return candLower.contains("draft") &&
+            candidate.sizeBytes > 0L &&
+            primary.sizeBytes > 0L &&
+            candidate.sizeBytes < primary.sizeBytes / 2L
+    }
+
     fun pickDefaultDraft(
         models: List<GgufModelItem>,
         primaryUri: String,
         persistedUri: String = "",
     ): GgufModelItem? {
-        val candidates = models.filterNot { it.uriString == primaryUri }
-        if (candidates.isEmpty()) return null
+        val primary = models.firstOrNull { it.uriString == primaryUri } ?: return null
+        val compatible = models.filter { isValidDraftForPrimary(primary, it) }
+        if (compatible.isEmpty()) return null
         if (persistedUri.isNotBlank()) {
-            candidates.firstOrNull { it.uriString == persistedUri }?.let { return it }
+            compatible.firstOrNull { it.uriString == persistedUri }?.let { return it }
         }
-        candidates.firstOrNull { it.name.equals(PREFERRED_DRAFT, ignoreCase = true) }?.let { return it }
-        return candidates.firstOrNull {
-            val n = it.name.lowercase(Locale.US)
-            n.contains("0.5b") || n.contains("draft")
-        }
+        compatible.firstOrNull { it.name.equals(PREFERRED_DRAFT, ignoreCase = true) }?.let { return it }
+        return compatible.minByOrNull { detectParamBillions(it.name) ?: Float.MAX_VALUE }
     }
 
     fun formatFolderLabel(treeUriString: String): String {

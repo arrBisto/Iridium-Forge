@@ -25,6 +25,12 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
         Keep explanations concise, include fenced ```ir code blocks when writing kernels, and never emit raw secrets.
     """.trimIndent()
 
+    private val emptyThinkRegex = Regex("<think>\\s*</think>\\s*", RegexOption.IGNORE_CASE)
+    private val trailingEmptyThinkRegex = Regex("<think>\\s*$", RegexOption.IGNORE_CASE)
+    private val blockCommentRegex = Regex("/\\*[\\s\\S]*?\\*/")
+    private val singleLineCommentRegex = Regex("(^|\\s)(//|;)[^\\n]*")
+    private val multiBlankRegex = Regex("\\n{3,}")
+
     suspend fun respond(
         userPrompt: String,
         settings: ForgeSettings,
@@ -33,6 +39,12 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
         onPartial: (String) -> Unit,
     ): String = withContext(Dispatchers.IO) {
         if (settings.routerMode == "Online") {
+            if (attachmentSummary.isNullOrBlank()) {
+                tryDeterministicAstBypass(userPrompt)?.let { bypassed ->
+                    onPartial(bypassed)
+                    return@withContext bypassed
+                }
+            }
             val apiKey = vault.resolveForRequest(settings.onlineSecretAlias)
             if (!apiKey.isNullOrBlank() && settings.onlineEndpointUrl.startsWith("https://")) {
                 val onlineReply = runCatching {
@@ -53,7 +65,13 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
         // Execute live native llama.cpp token streaming whenever a local GGUF model is loaded
         if (settings.routerMode == "Offline" && IridiumNativeBridge.isLlamaModelLoaded()) {
             val contextHint = ragChunks.take(2).joinToString("\n") { "${it.title}: ${it.content.take(180)}" }
+            val activeModelName = ForgeRuntimeState.snapshot.value.modelName
+            val suppressQwen3Thinking = activeModelName.contains("qwen3", ignoreCase = true) &&
+                !userPrompt.contains("/think", ignoreCase = true)
             val systemBlock = buildString {
+                if (suppressQwen3Thinking) {
+                    appendLine("/no_think")
+                }
                 append(kernelSystemPrompt)
                 if (contextHint.isNotBlank()) {
                     append("\n\nRelevant local RAG context:\n")
@@ -61,6 +79,9 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
                 }
             }
             val userBlock = buildString {
+                if (suppressQwen3Thinking && !userPrompt.startsWith("/no_think", ignoreCase = true)) {
+                    appendLine("/no_think")
+                }
                 if (!attachmentSummary.isNullOrBlank()) appendLine("Attachment: $attachmentSummary")
                 append(userPrompt)
             }
@@ -81,14 +102,17 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
                         if (piece.isNotEmpty()) {
                             streamed.append(piece)
                             ForgeRuntimeState.updateTokPerSec(tokensPerSec)
-                            val preview = streamed.toString().replace("<|im_end|>", "").trimStart()
+                            val preview = stripEmptyThinkBlocks(
+                                streamed.toString().replace("<|im_end|>", ""),
+                                isFinal = false,
+                            ).trimStart()
                             if (preview.isNotEmpty()) {
                                 onPartial(preview)
                             }
                         }
                     }
                 },
-            )?.replace("<|im_end|>", "")?.trim()
+            )?.replace("<|im_end|>", "")?.let { stripEmptyThinkBlocks(it, isFinal = true).trim() }
 
             ForgeRuntimeState.updateStatus(IridiumNativeBridge.llamaStatus())
             if (!nativeReply.isNullOrBlank()) {
@@ -116,6 +140,79 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
         reply
     }
 
+    private fun stripEmptyThinkBlocks(text: String, isFinal: Boolean): String {
+        var cleaned = emptyThinkRegex.replace(text, "")
+        if (isFinal) {
+            cleaned = trailingEmptyThinkRegex.replace(cleaned, "")
+        }
+        return cleaned
+    }
+
+    private fun tryDeterministicAstBypass(prompt: String): String? {
+        val q = prompt.lowercase()
+        val isComplexRequest = q.contains("review") ||
+            q.contains("explain") ||
+            q.contains("debug") ||
+            q.contains("err_") ||
+            q.contains("why") ||
+            q.contains("refactor") ||
+            prompt.length > 180
+        if (isComplexRequest) return null
+
+        val presetIndex = when {
+            q.contains("scale_add") || q.contains("saxpy") -> 0
+            q.contains("clamp") || q.contains("relu") || q.contains("branchless") -> 1
+            q.contains("norm3") || q.contains("normalize") || q.contains("rsqrt") -> 2
+            q.contains("gravity") || q.contains("physics") || q.contains("f64") -> 3
+            else -> return null
+        }
+        val preset = IridiumCompilerEngine.cookbookPresets[presetIndex]
+        return buildString {
+            appendLine("Generated **${preset.title}** locally _(0-token AST bypass)_:")
+            appendLine("```ir")
+            appendLine(preset.code)
+            appendLine("```")
+            append(preset.subtitle)
+        }.trim()
+    }
+
+    private fun minifySourceForApi(raw: String): String {
+        val withoutBlocks = blockCommentRegex.replace(raw, "")
+        val withoutLineComments = singleLineCommentRegex.replace(withoutBlocks) { m -> m.groupValues[1] }
+        val trimmedLines = withoutLineComments.lines().joinToString("\n") { it.trimEnd() }
+        return multiBlankRegex.replace(trimmedLines, "\n\n").trim()
+    }
+
+    private fun extractGateErrorDelta(raw: String): String {
+        if (!raw.contains("ERR_", ignoreCase = false)) return minifySourceForApi(raw)
+        val lines = raw.lines()
+        val keepIndices = linkedSetOf<Int>()
+        lines.forEachIndexed { idx, line ->
+            if (line.contains("ERR_") || line.contains("Gate ", ignoreCase = true) || line.startsWith("```")) {
+                keepIndices.add(idx)
+                // Keep nearest enclosing `fn` block context
+                var scan = idx
+                while (scan >= 0) {
+                    val t = lines[scan].trimStart()
+                    if (t.startsWith("fn ")) {
+                        val endScan = minOf(lines.lastIndex, scan + 24)
+                        for (k in scan..endScan) {
+                            keepIndices.add(k)
+                            if (k > idx && lines[k].trimStart().startsWith("fn ")) break
+                        }
+                        break
+                    }
+                    scan--
+                }
+            }
+        }
+        return if (keepIndices.isEmpty()) {
+            minifySourceForApi(raw)
+        } else {
+            minifySourceForApi(keepIndices.sorted().joinToString("\n") { lines[it] })
+        }
+    }
+
     private fun streamOpenAiCompatible(
         endpoint: String,
         model: String,
@@ -125,11 +222,39 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
         ragChunks: List<KnowledgeChunk>,
         onPartial: (String) -> Unit,
     ): String {
-        val contextText = ragChunks.take(3).joinToString("\n") { "- [${it.partition}] ${it.title}: ${it.content.take(220)}" }
+        val condensedPrompt = if (userPrompt.contains("ERR_")) {
+            extractGateErrorDelta(userPrompt)
+        } else {
+            minifySourceForApi(userPrompt)
+        }
+        val contextText = ragChunks.take(3).joinToString("\n") {
+            "- [${it.partition}] ${it.title}: ${minifySourceForApi(it.content).take(220)}"
+        }
         val userContent = buildString {
             if (!attachmentSummary.isNullOrBlank()) appendLine("Attachment: $attachmentSummary")
             if (contextText.isNotBlank()) appendLine("Local RAG context:\n$contextText")
-            append(userPrompt)
+            append(condensedPrompt)
+        }
+
+        val supportsEphemeralCache = endpoint.contains("anthropic", ignoreCase = true) ||
+            endpoint.contains("openrouter", ignoreCase = true) ||
+            model.contains("claude", ignoreCase = true)
+
+        // Keep SLOT_1_KERNEL byte-identical at index 0 for prefix KV/prompt caching.
+        val systemMessage = if (supportsEphemeralCache) {
+            JSONObject()
+                .put("role", "system")
+                .put(
+                    "content",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("type", "text")
+                            .put("text", kernelSystemPrompt)
+                            .put("cache_control", JSONObject().put("type", "ephemeral")),
+                    ),
+                )
+        } else {
+            JSONObject().put("role", "system").put("content", kernelSystemPrompt)
         }
 
         val payload = JSONObject().apply {
@@ -138,7 +263,7 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
             put(
                 "messages",
                 JSONArray().apply {
-                    put(JSONObject().put("role", "system").put("content", kernelSystemPrompt))
+                    put(systemMessage)
                     put(JSONObject().put("role", "user").put("content", userContent))
                 },
             )
@@ -172,13 +297,13 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
                             .orEmpty()
                         if (delta.isNotEmpty()) {
                             sb.append(delta)
-                            onPartial(sb.toString())
+                            onPartial(stripEmptyThinkBlocks(sb.toString(), isFinal = false))
                         }
                     }
                 }
             }
         }
-        return sb.toString()
+        return stripEmptyThinkBlocks(sb.toString(), isFinal = true)
     }
 
     private fun buildOfflineReply(
