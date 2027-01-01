@@ -638,9 +638,22 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
         }
         kaliInstallJob = viewModelScope.launch {
             try {
-                val result = kaliManager.downloadAndInstallFullRootfs { progress ->
-                    _kaliInstallProgress.value = progress
-                }
+                val result = kaliManager.downloadAndInstallFullRootfs(
+                    onProgress = { progress ->
+                        _kaliInstallProgress.value = progress
+                    },
+                    onLogLine = { line ->
+                        viewModelScope.launch {
+                            repo.addTerminalEntry(
+                                TerminalEntry(
+                                    command = "liblzma",
+                                    output = line,
+                                    exitCode = 0,
+                                ),
+                            )
+                        }
+                    },
+                )
                 _kaliStatus.value = kaliManager.status()
                 result.onSuccess {
                     emitToast("Full Kali ARM64 rootfs step complete")
