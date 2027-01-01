@@ -50,7 +50,7 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
             }
         }
 
-        // Execute live native llama.cpp token generation whenever a local GGUF model is loaded
+        // Execute live native llama.cpp token streaming whenever a local GGUF model is loaded
         if (settings.routerMode == "Offline" && IridiumNativeBridge.isLlamaModelLoaded()) {
             val contextHint = ragChunks.take(2).joinToString("\n") { "${it.title}: ${it.content.take(180)}" }
             val systemBlock = buildString {
@@ -71,27 +71,46 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
                 append(userBlock)
                 append("<|im_end|>\n<|im_start|>assistant\n")
             }
-            val nativeReply = IridiumNativeBridge.generateLlama(
+            val streamed = StringBuilder()
+            val nativeReply = IridiumNativeBridge.generateLlamaStream(
                 prompt = llamaPrompt,
                 grammarGbnf = null,
                 maxTokens = 384,
+                listener = object : TokenStreamListener {
+                    override fun onToken(piece: String, tokensPerSec: Float) {
+                        if (piece.isNotEmpty()) {
+                            streamed.append(piece)
+                            ForgeRuntimeState.updateTokPerSec(tokensPerSec)
+                            val preview = streamed.toString().replace("<|im_end|>", "").trimStart()
+                            if (preview.isNotEmpty()) {
+                                onPartial(preview)
+                            }
+                        }
+                    }
+                },
             )?.replace("<|im_end|>", "")?.trim()
+
+            ForgeRuntimeState.updateStatus(IridiumNativeBridge.llamaStatus())
             if (!nativeReply.isNullOrBlank()) {
                 onPartial(nativeReply)
                 return@withContext nativeReply
             }
             val errReply = "Loaded GGUF model returned no tokens (${IridiumNativeBridge.llamaStatus()})."
+            ForgeRuntimeState.updateStatus(errReply)
             onPartial(errReply)
             return@withContext errReply
         }
 
         // Offline local co-pilot backed by RAG brain + live 6-gate verifier
+        val runtimeSnap = ForgeRuntimeState.snapshot.value
         val reply = buildOfflineReply(
             prompt = userPrompt,
             mode = settings.routerMode,
             onlineAlias = settings.onlineSecretAlias,
             attachmentSummary = attachmentSummary,
             ragChunks = ragChunks,
+            modelLoadError = runtimeSnap.lastError,
+            llamaStatus = IridiumNativeBridge.llamaStatus(),
         )
         onPartial(reply)
         reply
@@ -168,6 +187,8 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
         onlineAlias: String,
         attachmentSummary: String?,
         ragChunks: List<KnowledgeChunk>,
+        modelLoadError: String? = null,
+        llamaStatus: String = "",
     ): String {
         val q = prompt.lowercase()
         val matched = ragChunks.filter {
@@ -210,7 +231,12 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
                     appendLine("For full on-device vision decoding, place `Gemma-4-E4B` + `mmproj` inside your configured Offline Models folder (or switch to Online mode with `@sec:$onlineAlias`).")
                 }
                 else -> {
-                    appendLine("I'm running in **$mode** mode with your local IRIDIUM `SLOT_1_KERNEL` context active.")
+                    appendLine("I'm running in **$mode** mode with no active GGUF model loaded yet.")
+                    if (!modelLoadError.isNullOrBlank()) {
+                        appendLine("Last model load error: `$modelLoadError`")
+                    } else if (llamaStatus.isNotBlank()) {
+                        appendLine("Runtime status: `$llamaStatus`")
+                    }
                     if (!attachmentSummary.isNullOrBlank()) {
                         appendLine("Attached: **$attachmentSummary**.")
                     }
@@ -220,7 +246,7 @@ class AiRouterClient(private val vault: KeystoreVaultManager) {
                             appendLine("- **${c.title}** (${c.partition}): ${c.content.take(140)}")
                         }
                     } else {
-                        appendLine("Try asking for a **norm3**, **clamp_zero**, **gravity_step**, or **scale_add** IRIDIUM kernel, or configure an HTTPS endpoint + `@sec:<alias>` key in **System → AI Router** for live streaming.")
+                        appendLine("Open **System → AI Router & Models** and tap **Load GGUF** to run live local inference, or ask for a **norm3**, **clamp_zero**, **gravity_step**, or **scale_add** IRIDIUM kernel.")
                     }
                 }
             }

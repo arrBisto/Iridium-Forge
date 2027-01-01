@@ -13,13 +13,30 @@ KALI_SUMS_NAME="SHA256SUMS"
 ROOTFS_DIR="$FILES_DIR/rootfs/kali-arm64"
 SHARED_DIR="$FILES_DIR/shared/apocrypha_workspace"
 CACHE_DIR="$FILES_DIR/cache/kali"
+PROOT_TMP_DIR="$FILES_DIR/../cache/proot_tmp"
 VERIFIER_SOCK="$SHARED_DIR/apocrypha_verifier.sock"
 VERIFIER_MARKER="$ROOTFS_DIR/root/.apocrypha_verifier_ready"
 PROVISION_SCRIPT="$ROOTFS_DIR/root/provision_apocrypha_verifier.sh"
 
 VERIFIER_PACKAGES="libsymengine-dev libcapstone-dev libunicorn-dev libmpfr-dev libz3-dev python3-sympy python3-z3 radare2 rizin apktool jadx"
 
-mkdir -p "$ROOTFS_DIR" "$SHARED_DIR" "$CACHE_DIR"
+mkdir -p "$ROOTFS_DIR" "$SHARED_DIR" "$CACHE_DIR" "$PROOT_TMP_DIR"
+
+resolve_proot() {
+    if [ -x "$FILES_DIR/bin/proot" ]; then
+        printf '%s' "$FILES_DIR/bin/proot"
+        return 0
+    fi
+    if command -v proot >/dev/null 2>&1; then
+        command -v proot
+        return 0
+    fi
+    if [ -x "/data/data/com.termux/files/usr/bin/proot" ]; then
+        printf '%s' "/data/data/com.termux/files/usr/bin/proot"
+        return 0
+    fi
+    return 1
+}
 
 write_provision_script() {
     mkdir -p "$ROOTFS_DIR/root"
@@ -100,11 +117,11 @@ verify_sha256() {
 extract_archive() {
     ARCHIVE_FILE="$1"
     if ! command -v tar >/dev/null 2>&1; then
-        echo "[forge-proot] tar binary unavailable in this shell — use native libarchive via Run Bootstrap."
+        echo "[forge-proot] tar binary unavailable in this shell — use native liblzma via Run Bootstrap."
         return 1
     fi
     if ! command -v xz >/dev/null 2>&1; then
-        echo "[forge-proot] External 'xz' binary not installed; Iridium Forge extracts .tar.xz via native libarchive (libiridium_forge.so)."
+        echo "[forge-proot] External 'xz' binary not installed; Iridium Forge extracts .tar.xz via native liblzma (libiridium_forge.so)."
         return 1
     fi
     echo "[forge-proot] Extracting $ARCHIVE_FILE into $ROOTFS_DIR..."
@@ -127,23 +144,25 @@ run_provision() {
         echo "[forge-proot] Rootfs not extracted yet — staged $PROVISION_SCRIPT."
         return 0
     fi
-    if ! command -v proot >/dev/null 2>&1; then
+    PROOT_BIN=""
+    if ! PROOT_BIN="$(resolve_proot)"; then
         echo "[forge-proot] proot binary not found; staged $PROVISION_SCRIPT for first login."
         return 0
     fi
     echo "[forge-proot] Provisioning apocrypha-verifierd packages inside Kali proot..."
-    proot \
+    PROOT_TMP_DIR="$PROOT_TMP_DIR" "$PROOT_BIN" \
         --link2symlink \
         -0 \
         -r "$ROOTFS_DIR" \
         -b /dev \
         -b /proc \
         -b /sys \
+        -b /sdcard \
         -b "$SHARED_DIR:/shared/apocrypha_workspace" \
         -w /root \
         /usr/bin/env -i \
         HOME=/root \
-        PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        PATH=/usr/local/sbin:/usr/local/bin:/bin:/usr/bin:/sbin:/usr/sbin \
         /bin/sh /root/provision_apocrypha_verifier.sh
 }
 
@@ -214,24 +233,27 @@ case "$ACTION" in
             exit 0
         fi
 
-        if ! command -v proot >/dev/null 2>&1; then
-            echo "[forge-proot] Rootfs present, waiting for proot binary on PATH."
+        PROOT_BIN=""
+        if ! PROOT_BIN="$(resolve_proot)"; then
+            echo "[forge-proot] Rootfs present, waiting for arm64 proot binary in $FILES_DIR/bin/proot or PATH."
             exit 1
         fi
 
         echo "[forge-proot] Launching rootless proot environment..."
-        exec proot \
+        export PROOT_TMP_DIR
+        exec "$PROOT_BIN" \
             --link2symlink \
             -0 \
             -r "$ROOTFS_DIR" \
             -b /dev \
             -b /proc \
             -b /sys \
+            -b /sdcard \
             -b "$SHARED_DIR:/shared/apocrypha_workspace" \
             -w /root \
             /usr/bin/env -i \
             HOME=/root \
-            PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            PATH=/usr/local/sbin:/usr/local/bin:/bin:/usr/bin:/sbin:/usr/sbin \
             TERM=xterm-256color \
             APOCRYPHA_SOCK="$VERIFIER_SOCK" \
             /bin/bash --login

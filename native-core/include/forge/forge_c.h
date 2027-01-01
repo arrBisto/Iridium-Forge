@@ -56,11 +56,23 @@ void forge_llama_unload_model(void);
 int forge_llama_is_loaded(void);
 int forge_llama_has_gpu_backend(void);
 const char* forge_llama_status(void);
+typedef void (*ForgeTokenCb)(
+    const char* piece_utf8,
+    float tokens_per_sec,
+    void* user_data);
+
 int forge_llama_generate(const char* prompt_utf8,
                          const char* grammar_gbnf,
                          int max_tokens,
                          char* out_buf,
                          size_t out_cap);
+int forge_llama_generate_stream(const char* prompt_utf8,
+                                const char* grammar_gbnf,
+                                int max_tokens,
+                                ForgeTokenCb token_cb,
+                                void* user_data,
+                                char* out_buf,
+                                size_t out_cap);
 int forge_extract_tar_xz(const char* archive_path,
                          const char* dest_dir,
                          ForgeExtractProgressCb progress_cb,

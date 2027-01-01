@@ -21,11 +21,21 @@ public:
     bool has_gpu_backend() const noexcept;
     std::string_view status_text() const noexcept;
 
+    using TokenCallback = void (*)(const char* piece_utf8, float tokens_per_sec, void* user_data);
+
     int generate(const char* prompt_utf8,
                  const char* grammar_gbnf,
                  int max_tokens,
                  char* out_buf,
                  size_t out_cap) noexcept;
+
+    int generate_stream(const char* prompt_utf8,
+                        const char* grammar_gbnf,
+                        int max_tokens,
+                        TokenCallback token_cb,
+                        void* user_data,
+                        char* out_buf,
+                        size_t out_cap) noexcept;
 
 private:
     void* model_;

@@ -1,5 +1,6 @@
 #include "forge/llama_runtime.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -216,6 +217,16 @@ int LlamaRuntime::generate(const char* prompt_utf8,
                            int max_tokens,
                            char* out_buf,
                            size_t out_cap) noexcept {
+    return generate_stream(prompt_utf8, grammar_gbnf, max_tokens, nullptr, nullptr, out_buf, out_cap);
+}
+
+int LlamaRuntime::generate_stream(const char* prompt_utf8,
+                                  const char* grammar_gbnf,
+                                  int max_tokens,
+                                  TokenCallback token_cb,
+                                  void* user_data,
+                                  char* out_buf,
+                                  size_t out_cap) noexcept {
     if (prompt_utf8 == nullptr || out_buf == nullptr || out_cap == 0u) {
         return -1;
     }
@@ -298,13 +309,42 @@ int LlamaRuntime::generate(const char* prompt_utf8,
     llama_sampler_chain_add(sampler, llama_sampler_init_temp(use_grammar ? 0.2f : 0.65f));
     llama_sampler_chain_add(sampler, llama_sampler_init_dist(42u));
 
+    auto complete_utf8_len = [](const unsigned char* data, size_t len) -> size_t {
+        size_t i = 0u;
+        while (i < len) {
+            const unsigned char c = data[i];
+            size_t seq = 1u;
+            if ((c & 0x80u) == 0u) seq = 1u;
+            else if ((c & 0xE0u) == 0xC0u) seq = 2u;
+            else if ((c & 0xF0u) == 0xE0u) seq = 3u;
+            else if ((c & 0xF8u) == 0xF0u) seq = 4u;
+            else {
+                // Invalid lead byte; advance safely
+                ++i;
+                continue;
+            }
+            if (i + seq > len) {
+                break;
+            }
+            i += seq;
+        }
+        return i;
+    };
+
+    const auto gen_start = std::chrono::steady_clock::now();
+    int generated_tokens = 0;
     size_t written = 0u;
+    unsigned char utf8_pending[256];
+    size_t pending_len = 0u;
     const int limit = (max_tokens > 0 && max_tokens <= 1024) ? max_tokens : 384;
+
     for (int i = 0; i < limit; ++i) {
         llama_token tok = llama_sampler_sample(sampler, ctx, -1);
         if (llama_vocab_is_eog(vocab, tok)) {
             break;
         }
+        ++generated_tokens;
+
         char piece[128];
         int plen = llama_token_to_piece(vocab, tok, piece, sizeof(piece), 0, true);
         if (plen > 0) {
@@ -316,6 +356,36 @@ int LlamaRuntime::generate(const char* prompt_utf8,
                 std::memcpy(out_buf + written, piece, copy_len);
                 written += copy_len;
                 out_buf[written] = '\0';
+
+                if (token_cb != nullptr) {
+                    const size_t room = sizeof(utf8_pending) - 1u - pending_len;
+                    const size_t pcopy = (copy_len < room) ? copy_len : room;
+                    if (pcopy > 0u) {
+                        std::memcpy(utf8_pending + pending_len, piece, pcopy);
+                        pending_len += pcopy;
+                    }
+                    const size_t ready = complete_utf8_len(utf8_pending, pending_len);
+                    if (ready > 0u) {
+                        char emit_buf[256];
+                        std::memcpy(emit_buf, utf8_pending, ready);
+                        for (size_t k = 0u; k < ready; ++k) {
+                            if (emit_buf[k] == '\0') emit_buf[k] = ' ';
+                        }
+                        emit_buf[ready] = '\0';
+                        const size_t rem = pending_len - ready;
+                        if (rem > 0u) {
+                            std::memmove(utf8_pending, utf8_pending + ready, rem);
+                        }
+                        pending_len = rem;
+
+                        const auto now = std::chrono::steady_clock::now();
+                        const double elapsed_s = std::chrono::duration<double>(now - gen_start).count();
+                        const float tps = (elapsed_s > 0.001)
+                            ? static_cast<float>(generated_tokens / elapsed_s)
+                            : 0.0f;
+                        token_cb(emit_buf, tps, user_data);
+                    }
+                }
             }
             if (written >= out_cap - 1u) {
                 break;
@@ -327,11 +397,22 @@ int LlamaRuntime::generate(const char* prompt_utf8,
         }
     }
 
+    const auto gen_end = std::chrono::steady_clock::now();
+    const double total_s = std::chrono::duration<double>(gen_end - gen_start).count();
+    if (generated_tokens > 0 && total_s > 0.001) {
+        const float final_tps = static_cast<float>(generated_tokens / total_s);
+        std::snprintf(status_, sizeof(status_),
+                      "Ready (%d tok @ %.1f tok/s, ctx=%d, threads=%d)",
+                      generated_tokens, final_tps, n_ctx_, n_threads_);
+    }
+
     llama_sampler_free(sampler);
     return static_cast<int>(written);
 #else
     (void)grammar_gbnf;
     (void)max_tokens;
+    (void)token_cb;
+    (void)user_data;
     std::snprintf(out_buf, out_cap, "llama.cpp not linked in this binary.");
     return -10;
 #endif

@@ -190,6 +190,17 @@ extern "C" int forge_llama_generate(const char* prompt_utf8,
     return g_llama_runtime.generate(prompt_utf8, grammar_gbnf, max_tokens, out_buf, out_cap);
 }
 
+extern "C" int forge_llama_generate_stream(const char* prompt_utf8,
+                                           const char* grammar_gbnf,
+                                           int max_tokens,
+                                           ForgeTokenCb token_cb,
+                                           void* user_data,
+                                           char* out_buf,
+                                           size_t out_cap) {
+    return g_llama_runtime.generate_stream(
+        prompt_utf8, grammar_gbnf, max_tokens, token_cb, user_data, out_buf, out_cap);
+}
+
 // --- JNI Exports ---
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -332,6 +343,68 @@ Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeGenerateLlama(
     char out_buf[8192];
     out_buf[0] = '\0';
     int n = forge_llama_generate(prompt, grammar, max_tokens, out_buf, sizeof(out_buf));
+    env->ReleaseStringUTFChars(prompt_utf8, prompt);
+    if (grammar) env->ReleaseStringUTFChars(grammar_gbnf, grammar);
+    if (n < 0) {
+        return env->NewStringUTF("");
+    }
+    return env->NewStringUTF(out_buf);
+}
+
+namespace {
+struct JniTokenStreamCtx {
+    JNIEnv* env;
+    jobject listener;
+    jmethodID method_id;
+};
+
+void jni_token_stream_bridge(const char* piece_utf8,
+                             float tokens_per_sec,
+                             void* user_data) {
+    auto* ctx = static_cast<JniTokenStreamCtx*>(user_data);
+    if (ctx == nullptr || ctx->env == nullptr || ctx->listener == nullptr || ctx->method_id == nullptr) {
+        return;
+    }
+    jstring jpiece = ctx->env->NewStringUTF(piece_utf8 ? piece_utf8 : "");
+    ctx->env->CallVoidMethod(
+        ctx->listener,
+        ctx->method_id,
+        jpiece,
+        static_cast<jfloat>(tokens_per_sec));
+    if (jpiece != nullptr) {
+        ctx->env->DeleteLocalRef(jpiece);
+    }
+    if (ctx->env->ExceptionCheck()) {
+        ctx->env->ExceptionClear();
+    }
+}
+} // namespace
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeGenerateLlamaStream(
+    JNIEnv* env, jobject /*thiz*/, jstring prompt_utf8, jstring grammar_gbnf, jint max_tokens, jobject listener) {
+    if (prompt_utf8 == nullptr) return env->NewStringUTF("");
+    const char* prompt = env->GetStringUTFChars(prompt_utf8, nullptr);
+    const char* grammar = grammar_gbnf ? env->GetStringUTFChars(grammar_gbnf, nullptr) : nullptr;
+
+    JniTokenStreamCtx cb_ctx{env, nullptr, nullptr};
+    ForgeTokenCb cb_ptr = nullptr;
+    if (listener != nullptr) {
+        jclass cls = env->GetObjectClass(listener);
+        if (cls != nullptr) {
+            jmethodID mid = env->GetMethodID(cls, "onToken", "(Ljava/lang/String;F)V");
+            if (mid != nullptr) {
+                cb_ctx.listener = listener;
+                cb_ctx.method_id = mid;
+                cb_ptr = jni_token_stream_bridge;
+            }
+            env->DeleteLocalRef(cls);
+        }
+    }
+
+    char out_buf[8192];
+    out_buf[0] = '\0';
+    int n = forge_llama_generate_stream(prompt, grammar, max_tokens, cb_ptr, &cb_ctx, out_buf, sizeof(out_buf));
     env->ReleaseStringUTFChars(prompt_utf8, prompt);
     if (grammar) env->ReleaseStringUTFChars(grammar_gbnf, grammar);
     if (n < 0) {

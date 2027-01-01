@@ -4,6 +4,10 @@ interface ExtractProgressListener {
     fun onProgress(filesDone: Long, bytesDone: Long, currentEntry: String)
 }
 
+interface TokenStreamListener {
+    fun onToken(piece: String, tokensPerSec: Float)
+}
+
 object IridiumNativeBridge {
     val isNativeLoaded: Boolean = try {
         System.loadLibrary("iridium_forge")
@@ -27,6 +31,12 @@ object IridiumNativeBridge {
     external fun nativeHasGpuBackend(): Boolean
     external fun nativeLlamaStatus(): String
     external fun nativeGenerateLlama(promptUtf8: String, grammarGbnf: String?, maxTokens: Int): String
+    external fun nativeGenerateLlamaStream(
+        promptUtf8: String,
+        grammarGbnf: String?,
+        maxTokens: Int,
+        listener: TokenStreamListener?,
+    ): String
     external fun nativeExtractTarXz(archivePath: String, destDir: String, listener: ExtractProgressListener?): Int
     external fun nativeExtractLastError(): String
 
@@ -111,6 +121,19 @@ object IridiumNativeBridge {
     fun generateLlama(prompt: String, grammarGbnf: String? = null, maxTokens: Int = 384): String? {
         if (!isNativeLoaded) return null
         val out = runCatching { nativeGenerateLlama(prompt, grammarGbnf, maxTokens) }.getOrNull()
+        return out?.takeIf { it.isNotBlank() }
+    }
+
+    fun generateLlamaStream(
+        prompt: String,
+        grammarGbnf: String? = null,
+        maxTokens: Int = 384,
+        listener: TokenStreamListener? = null,
+    ): String? {
+        if (!isNativeLoaded) return null
+        val out = runCatching {
+            nativeGenerateLlamaStream(prompt, grammarGbnf, maxTokens, listener)
+        }.getOrNull()
         return out?.takeIf { it.isNotBlank() }
     }
 

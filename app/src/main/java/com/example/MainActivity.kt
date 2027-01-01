@@ -112,6 +112,7 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
     val selectedPrimaryModel by vm.selectedPrimaryModel.collectAsStateWithLifecycle()
     val selectedDraftModel by vm.selectedDraftModel.collectAsStateWithLifecycle()
     val llamaStatus by vm.llamaStatus.collectAsStateWithLifecycle()
+    val runtimeState by vm.runtimeState.collectAsStateWithLifecycle()
     val agenticSnapshot by AgenticAccessibilityService.snapshot.collectAsStateWithLifecycle()
 
     val isSpeaking by vm.voiceController.isSpeaking.collectAsStateWithLifecycle()
@@ -240,6 +241,11 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
                     isDuplexActive = isDuplexActive,
                     voiceStatus = voiceStatus,
                     pendingAttachment = pendingAttachment,
+                    loadedModelName = runtimeState.modelName,
+                    isModelLoaded = runtimeState.isLoaded,
+                    isModelLoading = runtimeState.isLoading,
+                    tokensPerSec = runtimeState.tokensPerSec,
+                    modelLoadError = runtimeState.lastError,
                     onSwitchRouterMode = { mode ->
                         vm.viewModelScopeLaunch { vm.settingsStore.setRouterMode(mode) }
                     },

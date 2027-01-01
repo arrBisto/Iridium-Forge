@@ -10,9 +10,11 @@ import com.arrbisto.iridiumforge.core.AdBlockEngine
 import com.arrbisto.iridiumforge.core.AiRouterClient
 import com.arrbisto.iridiumforge.core.BinaryInspectionResult
 import com.arrbisto.iridiumforge.core.CompileResult
+import com.arrbisto.iridiumforge.core.ForgeRuntimeState
 import com.arrbisto.iridiumforge.core.ForgeSettings
 import com.arrbisto.iridiumforge.core.GgufModelItem
 import com.arrbisto.iridiumforge.core.GgufModelScanner
+import com.arrbisto.iridiumforge.core.RuntimeModelSnapshot
 import com.arrbisto.iridiumforge.core.IridiumCompilerEngine
 import com.arrbisto.iridiumforge.core.IridiumNativeBridge
 import com.arrbisto.iridiumforge.core.KaliEnvironmentStatus
@@ -166,6 +168,8 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
     private val _llamaStatus = MutableStateFlow(IridiumNativeBridge.llamaStatus())
     val llamaStatus: StateFlow<String> = _llamaStatus.asStateFlow()
 
+    val runtimeState: StateFlow<RuntimeModelSnapshot> = ForgeRuntimeState.snapshot
+
     private val _browserUrl = MutableStateFlow("https://duckduckgo.com")
     val browserUrl: StateFlow<String> = _browserUrl.asStateFlow()
 
@@ -177,7 +181,9 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
             application.filesDir.absolutePath,
             application.cacheDir.absolutePath,
         )
-        _llamaStatus.value = IridiumNativeBridge.llamaStatus()
+        val initialLlamaStatus = IridiumNativeBridge.llamaStatus()
+        _llamaStatus.value = initialLlamaStatus
+        ForgeRuntimeState.updateStatus(initialLlamaStatus)
         viewModelScope.launch {
             repo.ensureSeeded()
             val initial = settingsStore.settings.first()
@@ -533,9 +539,13 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
     fun runTerminalCommand(cmd: String) {
         val clean = cmd.trim()
         if (clean.isEmpty()) return
-        if (clean == "forge-bootstrap" || clean == "forge-bootstrap install" || clean == "forge-bootstrap extract") {
-            runKaliBootstrap(clean)
-            return
+        val tokens = clean.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (tokens.firstOrNull() == "forge-bootstrap") {
+            val action = tokens.getOrNull(1)?.lowercase()
+            if (action == null || action == "install" || action == "extract") {
+                runKaliBootstrap(clean)
+                return
+            }
         }
         viewModelScope.launch {
             val res = kaliManager.runCommand(clean)
@@ -570,7 +580,7 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
                         viewModelScope.launch {
                             repo.addTerminalEntry(
                                 TerminalEntry(
-                                    command = "libarchive",
+                                    command = "liblzma",
                                     output = line,
                                     exitCode = 0,
                                 ),
@@ -607,7 +617,7 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
         _kaliStatus.value = st
         if (st.archiveBytes > 0L && !st.rootfsInstalled) {
             runKaliBootstrap("forge-bootstrap extract")
-            emitToast("Extracting cached Kali .tar.xz via native libarchive…")
+            emitToast("Extracting cached Kali .tar.xz via native liblzma…")
         } else {
             runTerminalCommand("forge-bootstrap status")
             emitToast(
@@ -730,17 +740,22 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
         useOpenCl: Boolean,
         silent: Boolean,
     ) = withContext(Dispatchers.IO) {
+        ForgeRuntimeState.markLoading(primary.name, draft?.name.orEmpty())
         val hasGpu = IridiumNativeBridge.hasGpuBackend()
         val gpuLayers = if (useOpenCl && hasGpu) 32 else 0
         val app = getApplication<Application>()
         val uri = Uri.parse(primary.uriString)
         var loadSource = "direct"
         var rc = -2
+        var directError = ""
 
         // 1. Prefer real filesystem path (/storage/emulated/0/...) so llama.cpp can mmap natively
         val directPath = GgufModelScanner.resolveRealPath(app, uri)
         if (!directPath.isNullOrBlank()) {
             rc = IridiumNativeBridge.loadLlamaModel(directPath, nCtx = 2048, nThreads = 4, nGpuLayers = gpuLayers)
+            if (rc != 0) {
+                directError = IridiumNativeBridge.llamaStatus()
+            }
         }
 
         // 2. Fallback to detached SAF ParcelFileDescriptor (/proc/self/fd/<fd>) on secondary volumes
@@ -763,10 +778,29 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
 
         val baseStatus = IridiumNativeBridge.llamaStatus()
         val draftNote = if (draft != null) " · draft: ${draft.name}" else ""
-        _llamaStatus.value = if (rc == 0) {
-            "${primary.name} ($baseStatus, via $loadSource)$draftNote"
+        if (rc == 0) {
+            val statusMsg = "${primary.name} ($baseStatus, via $loadSource)$draftNote"
+            _llamaStatus.value = statusMsg
+            ForgeRuntimeState.markLoaded(
+                modelName = primary.name,
+                draftName = draft?.name.orEmpty(),
+                loadSource = loadSource,
+                statusText = statusMsg,
+                gpuBackend = gpuLayers > 0,
+            )
         } else {
-            "$baseStatus (${primary.name})"
+            val errDetail = if (directError.isNotBlank() && directError != baseStatus) {
+                "$baseStatus | direct: $directError"
+            } else {
+                baseStatus
+            }
+            val statusMsg = "$errDetail (${primary.name})"
+            _llamaStatus.value = statusMsg
+            ForgeRuntimeState.markLoadFailed(
+                modelName = primary.name,
+                error = errDetail,
+                statusText = statusMsg,
+            )
         }
         if (!silent) {
             emitToast(if (rc == 0) "Loaded ${primary.name} ($loadSource)" else _llamaStatus.value)
@@ -776,7 +810,9 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
     fun unloadLlamaModel() {
         viewModelScope.launch(Dispatchers.IO) {
             IridiumNativeBridge.unloadLlamaModel()
-            _llamaStatus.value = IridiumNativeBridge.llamaStatus()
+            val statusMsg = IridiumNativeBridge.llamaStatus()
+            _llamaStatus.value = statusMsg
+            ForgeRuntimeState.markUnloaded(statusMsg)
             emitToast("llama.cpp model unloaded")
         }
     }

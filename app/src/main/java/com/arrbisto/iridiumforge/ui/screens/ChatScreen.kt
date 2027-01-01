@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -54,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.arrbisto.iridiumforge.core.BinaryInspectionResult
@@ -64,12 +66,15 @@ import com.example.ui.theme.CyanGlow
 import com.example.ui.theme.CyanHairline
 import com.example.ui.theme.CyanHairlineStrong
 import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.GateFail
 import com.example.ui.theme.GatePass
+import com.example.ui.theme.GateWarn
 import com.example.ui.theme.GlassDarkCyan
 import com.example.ui.theme.GlassElevated
 import com.example.ui.theme.IceWhite
 import com.example.ui.theme.MistGray
 import com.example.ui.theme.OledBlack
+import java.util.Locale
 
 @Composable
 fun ChatScreen(
@@ -82,6 +87,11 @@ fun ChatScreen(
     isDuplexActive: Boolean,
     voiceStatus: String,
     pendingAttachment: BinaryInspectionResult?,
+    loadedModelName: String = "",
+    isModelLoaded: Boolean = false,
+    isModelLoading: Boolean = false,
+    tokensPerSec: Float = 0f,
+    modelLoadError: String? = null,
     onSwitchRouterMode: (String) -> Unit,
     onAttachClick: () -> Unit,
     onClearAttachment: () -> Unit,
@@ -154,6 +164,67 @@ fun ChatScreen(
                 StatusPill(text = activeVoice, color = if (isListening || isSpeaking) GatePass else ElectricCyan)
                 IconButton(onClick = onClearChat, modifier = Modifier.testTag("chat_clear_btn")) {
                     Icon(Icons.Default.DeleteOutline, contentDescription = "Clear chat", tint = MistGray, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+
+        // Compact loaded GGUF model & live tok/s telemetry strip
+        if (routerMode == "Offline") {
+            val dotColor = when {
+                isModelLoaded -> GatePass
+                isModelLoading -> GateWarn
+                !modelLoadError.isNullOrBlank() -> GateFail
+                else -> MistGray
+            }
+            val modelLabel = when {
+                isModelLoaded && loadedModelName.isNotBlank() -> loadedModelName
+                isModelLoading && loadedModelName.isNotBlank() -> "Loading $loadedModelName…"
+                !modelLoadError.isNullOrBlank() -> "Load failed: ${modelLoadError.take(42)}"
+                else -> "No GGUF loaded (System → AI Router)"
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF031018))
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                    .testTag("chat_model_status_bar"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                    Text(
+                        text = modelLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isModelLoaded) IceWhite else if (!modelLoadError.isNullOrBlank()) GateFail else MistGray,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (tokensPerSec > 0f) {
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        color = CyanGlow,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, CyanHairlineStrong),
+                        modifier = Modifier.testTag("chat_tok_per_sec_badge"),
+                    ) {
+                        Text(
+                            text = String.format(Locale.US, "%.1f tok/s", tokensPerSec),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ElectricCyan,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
                 }
             }
         }

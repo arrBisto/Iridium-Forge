@@ -207,7 +207,11 @@ fun TerminalScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Kali ARM64 proot Co-Processor", style = MaterialTheme.typography.titleSmall, color = IceWhite)
                             Text(
-                                text = if (status.rootfsInstalled) "Rootfs active at ${status.rootfsPath}" else "Bootstrap script staged — ready for rootfs install.",
+                                text = when {
+                                    status.rootfsInstalled && status.prootAvailable -> "Rootfs & proot active at ${status.rootfsPath}"
+                                    status.rootfsInstalled -> "Rootfs extracted (.extracted_ok) — awaiting ARM64 proot binary"
+                                    else -> "Bootstrap script staged — ready for rootfs install."
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MistGray,
                             )
