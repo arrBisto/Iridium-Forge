@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessibilityNew
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Key
@@ -34,8 +33,6 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,7 +43,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,7 +54,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.arrbisto.iridiumforge.core.AgenticSnapshot
 import com.arrbisto.iridiumforge.core.ForgeSettings
@@ -199,8 +194,6 @@ fun SystemVaultScreen(
             var endpoint by remember(settings.onlineEndpointUrl) { mutableStateOf(settings.onlineEndpointUrl) }
             var model by remember(settings.onlineModelName) { mutableStateOf(settings.onlineModelName) }
             var alias by remember(settings.onlineSecretAlias) { mutableStateOf(settings.onlineSecretAlias) }
-            var primaryExpanded by remember { mutableStateOf(false) }
-            var draftExpanded by remember { mutableStateOf(false) }
 
             SubScreenScaffold(
                 title = "AI Router & Models",
@@ -271,126 +264,16 @@ fun SystemVaultScreen(
                             )
 
                             Spacer(Modifier.height(12.dp))
-                            Text("Primary Model (.gguf)", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
-                            Spacer(Modifier.height(4.dp))
-                            Box(modifier = Modifier.fillMaxWidth()) {
-                                Surface(
-                                    onClick = { primaryExpanded = true },
-                                    color = GlassDarkCyan,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, CyanHairlineStrong),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("llama_primary_dropdown"),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = selectedPrimaryModel?.let { "${it.name} (${it.sizeLabel})" }
-                                                ?: settings.primaryModelName.ifBlank { "No .gguf models found" },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (selectedPrimaryModel != null) IceWhite else MistGray,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Choose primary model", tint = ElectricCyan)
-                                    }
-                                }
-                                DropdownMenu(
-                                    expanded = primaryExpanded,
-                                    onDismissRequest = { primaryExpanded = false },
-                                    modifier = Modifier.background(GlassElevated),
-                                ) {
-                                    if (availableModels.isEmpty()) {
-                                        DropdownMenuItem(
-                                            text = { Text("Select a folder containing .gguf files", color = MistGray) },
-                                            onClick = { primaryExpanded = false },
-                                        )
-                                    } else {
-                                        availableModels.forEach { item ->
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Column {
-                                                        Text(item.name, style = MaterialTheme.typography.bodySmall, color = IceWhite)
-                                                        Text(item.sizeLabel, style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
-                                                    }
-                                                },
-                                                onClick = {
-                                                    onSelectPrimaryModel(item)
-                                                    primaryExpanded = false
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            Spacer(Modifier.height(10.dp))
-                            Text("Speculative Draft Model (Optional .gguf)", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
-                            Spacer(Modifier.height(4.dp))
-                            Box(modifier = Modifier.fillMaxWidth()) {
-                                Surface(
-                                    onClick = { draftExpanded = true },
-                                    color = GlassDarkCyan,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, CyanHairline),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("llama_draft_dropdown"),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = selectedDraftModel?.let { "${it.name} (${it.sizeLabel})" }
-                                                ?: "None (single-model decode)",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (selectedDraftModel != null) IceWhite else MistGray,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Choose draft model", tint = ElectricCyan)
-                                    }
-                                }
-                                DropdownMenu(
-                                    expanded = draftExpanded,
-                                    onDismissRequest = { draftExpanded = false },
-                                    modifier = Modifier.background(GlassElevated),
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("None (disabled)", color = MistGray) },
-                                        onClick = {
-                                            onSelectDraftModel(null)
-                                            draftExpanded = false
-                                        },
-                                    )
-                                    availableModels
-                                        .filterNot { it.uriString == selectedPrimaryModel?.uriString }
-                                        .forEach { item ->
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Column {
-                                                        Text(item.name, style = MaterialTheme.typography.bodySmall, color = IceWhite)
-                                                        Text(item.sizeLabel, style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
-                                                    }
-                                                },
-                                                onClick = {
-                                                    onSelectDraftModel(item)
-                                                    draftExpanded = false
-                                                },
-                                            )
-                                        }
-                                }
-                            }
+                            com.arrbisto.iridiumforge.ui.components.ModelSelectorDropdowns(
+                                availableModels = availableModels,
+                                selectedPrimaryModel = selectedPrimaryModel,
+                                selectedDraftModel = selectedDraftModel,
+                                fallbackPrimaryName = settings.primaryModelName,
+                                onSelectPrimaryModel = onSelectPrimaryModel,
+                                onSelectDraftModel = onSelectDraftModel,
+                                primaryTag = "llama_primary_dropdown",
+                                draftTag = "llama_draft_dropdown",
+                            )
 
                             Spacer(Modifier.height(12.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

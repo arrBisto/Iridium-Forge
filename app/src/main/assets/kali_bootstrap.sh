@@ -20,7 +20,11 @@ PROVISION_SCRIPT="$ROOTFS_DIR/root/provision_apocrypha_verifier.sh"
 
 VERIFIER_PACKAGES="libsymengine-dev libcapstone-dev libunicorn-dev libmpfr-dev libz3-dev python3-sympy python3-z3 radare2 rizin apktool jadx"
 
-mkdir -p "$ROOTFS_DIR" "$SHARED_DIR" "$CACHE_DIR" "$PROOT_TMP_DIR"
+mkdir -p "$ROOTFS_DIR" "$SHARED_DIR" "$CACHE_DIR" "$PROOT_TMP_DIR" "$ROOTFS_DIR/shared/apocrypha_workspace"
+
+is_rootfs_ready() {
+    [ -f "$ROOTFS_DIR/.extracted_ok" ] || [ -f "$ROOTFS_DIR/bin/bash" ]
+}
 
 resolve_proot() {
     if [ -x "$FILES_DIR/bin/proot" ]; then
@@ -171,8 +175,8 @@ case "$ACTION" in
         echo "[forge-proot] Rootfs dir: $ROOTFS_DIR"
         echo "[forge-proot] Shared workspace: $SHARED_DIR"
         echo "[forge-proot] Verifier socket: $VERIFIER_SOCK"
-        if [ -f "$ROOTFS_DIR/bin/bash" ]; then
-            echo "[forge-proot] Rootfs state: INSTALLED"
+        if is_rootfs_ready; then
+            echo "[forge-proot] Rootfs state: INSTALLED (.extracted_ok)"
         else
             echo "[forge-proot] Rootfs state: NOT INSTALLED"
         fi
@@ -185,6 +189,11 @@ case "$ACTION" in
         ;;
 
     install)
+        if is_rootfs_ready; then
+            echo "[forge-proot] Kali ARM64 rootfs already extracted (.extracted_ok) — skipping download."
+            run_provision
+            exit 0
+        fi
         echo "[forge-proot] Installing official full Kali ARM64 rootfs (~1.5 GB)..."
         SUMS_FILE="$CACHE_DIR/$KALI_SUMS_NAME"
         download_resumable "$KALI_BASE_URL/$KALI_SUMS_NAME" "$SUMS_FILE"
@@ -224,7 +233,7 @@ case "$ACTION" in
         echo "[forge-proot] Target rootfs: $ROOTFS_DIR"
         echo "[forge-proot] Shared workspace: $SHARED_DIR"
 
-        if [ ! -f "$ROOTFS_DIR/bin/bash" ]; then
+        if ! is_rootfs_ready; then
             echo "[forge-proot] Kali ARM64 full rootfs (~1.5 GB) not installed yet."
             echo "[forge-proot] Use the Onboarding Wizard or run: forge-bootstrap install"
             echo "[forge-proot] Source: $KALI_BASE_URL/$KALI_PRIMARY_ARCHIVE"

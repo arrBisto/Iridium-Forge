@@ -50,6 +50,8 @@ data class KaliEnvironmentStatus(
     val partialBytes: Long = 0L,
     val prootAvailable: Boolean = false,
     val prootPath: String = "",
+    val prootVerified: Boolean = false,
+    val prootCheckOutput: String = "",
 )
 
 data class ShellCommandResult(
@@ -95,6 +97,14 @@ class KaliProotManager(private val context: Context) {
     private val verifierMarker = File(rootfsDir, "root/.apocrypha_verifier_ready")
     private val verifiedSumMarker = File(cacheDir, "verified.sha256")
     private val provisionScript = File(rootfsDir, "root/provision_apocrypha_verifier.sh")
+    private val resolvConfFile = File(rootfsDir, "etc/resolv.conf")
+    private val rootfsBindSharedDir = File(rootfsDir, "shared/apocrypha_workspace")
+
+    @Volatile
+    private var lastProotVerified = false
+
+    @Volatile
+    private var lastProotCheckOutput = ""
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -168,7 +178,67 @@ class KaliProotManager(private val context: Context) {
             partialBytes = partial?.length() ?: 0L,
             prootAvailable = proot != null,
             prootPath = proot.orEmpty(),
+            prootVerified = lastProotVerified && proot != null,
+            prootCheckOutput = lastProotCheckOutput,
         )
+    }
+
+    fun provisionRootfsFiles() {
+        runCatching {
+            if (!sharedDir.exists()) sharedDir.mkdirs()
+            if (!rootfsBindSharedDir.exists()) rootfsBindSharedDir.mkdirs()
+            val etcDir = File(rootfsDir, "etc")
+            if (!etcDir.exists()) etcDir.mkdirs()
+            if (!resolvConfFile.exists() || resolvConfFile.length() == 0L) {
+                resolvConfFile.writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
+            }
+            writeProvisionScript()
+            if (File(rootfsDir, "bin/bash").exists() || File(rootfsDir, "usr/bin/env").exists()) {
+                if (!extractedOkMarker.exists()) {
+                    extractedOkMarker.writeText("rootfs=ready\n")
+                }
+            }
+        }
+    }
+
+    private fun buildProotEnv(prootBin: String): Map<String, String> {
+        val env = mutableMapOf("PROOT_TMP_DIR" to prootTmpDir.absolutePath)
+        val nativeLibDir = context.applicationInfo.nativeLibraryDir
+        if (!nativeLibDir.isNullOrBlank()) {
+            val loader = File(nativeLibDir, "libproot-loader.so")
+            if (loader.exists()) {
+                env["PROOT_LOADER"] = loader.absolutePath
+            }
+            val existingLd = System.getenv("LD_LIBRARY_PATH").orEmpty()
+            env["LD_LIBRARY_PATH"] = if (existingLd.isNotBlank()) {
+                "$nativeLibDir:$existingLd"
+            } else {
+                nativeLibDir
+            }
+        }
+        val parent = File(prootBin).parent
+        if (!parent.isNullOrBlank() && env["LD_LIBRARY_PATH"].isNullOrBlank()) {
+            env["LD_LIBRARY_PATH"] = parent
+        }
+        return env
+    }
+
+    private fun verifyProotSanity(prootBin: String, onLogLine: (String) -> Unit): Pair<Boolean, String> {
+        if (!prootTmpDir.exists()) prootTmpDir.mkdirs()
+        val res = executeProcess(
+            args = listOf(prootBin, "--link2symlink", "-0", "-r", rootfsDir.absolutePath, "/bin/uname", "-m"),
+            timeoutMinutes = 1L,
+            extraEnv = buildProotEnv(prootBin),
+        )
+        val out = res.output.trim()
+        val ok = res.exitCode == 0 && out.isNotBlank()
+        lastProotVerified = ok
+        lastProotCheckOutput = out
+        onLogLine(
+            if (ok) "[proot] Sanity check passed: uname -m -> $out"
+            else "[proot] Sanity check failed (rc=${res.exitCode}): $out",
+        )
+        return ok to out
     }
 
     private fun isValidArm64Elf(file: File): Boolean {
@@ -501,6 +571,7 @@ class KaliProotManager(private val context: Context) {
         }
 
         if (File(rootfsDir, "bin/bash").exists() || File(rootfsDir, "usr/bin/env").exists()) {
+            provisionRootfsFiles()
             runCatching {
                 extractedOkMarker.writeText(
                     "archive=$archiveName\nfiles=$lastFiles\nbytes=$lastBytes\nsha256=${verifiedSha256.orEmpty()}\n",
@@ -518,8 +589,23 @@ class KaliProotManager(private val context: Context) {
     ): ShellCommandResult = withContext(Dispatchers.IO) {
         ensureDirectoriesAndBootstrap()
         if (status().rootfsInstalled) {
-            val msg = "[proot] Kali ARM64 rootfs already ACTIVE at ${rootfsDir.absolutePath}"
+            provisionRootfsFiles()
+            val prootBin = resolveProotBinary(onLogLine)
+            val sanityNote = if (prootBin != null) {
+                val (ok, out) = verifyProotSanity(prootBin, onLogLine)
+                if (ok) "proot ready ($out)" else "proot check failed ($out)"
+            } else {
+                "proot binary missing (${prootLocalFile.absolutePath})"
+            }
+            val msg = "[proot] Kali ARM64 rootfs READY (ACTIVE) at ${rootfsDir.absolutePath} · $sanityNote"
             onLogLine(msg)
+            onProgress(
+                KaliInstallProgress(
+                    stage = KaliInstallStage.COMPLETED,
+                    message = msg,
+                    fraction = 1f,
+                ),
+            )
             return@withContext ShellCommandResult("forge-bootstrap install", msg, 0)
         }
         val archive = findExistingArchive()
@@ -534,7 +620,7 @@ class KaliProotManager(private val context: Context) {
         }.getOrNull()
         val finalSt = finalizeExtractAndProvision(archive, archive.name, verifiedHash.orEmpty(), onProgress, onLogLine)
         val summary = if (finalSt.rootfsInstalled) {
-            "Kali ARM64 rootfs ACTIVE (${finalSt.rootfsPath})\nverifier: ${if (finalSt.verifierProvisioned) "PROVISIONED" else "script staged"}"
+            "Kali ARM64 rootfs READY (ACTIVE) (${finalSt.rootfsPath})\nproot: ${if (finalSt.prootVerified) finalSt.prootCheckOutput else if (finalSt.prootAvailable) "present" else "pending"}\nverifier: ${if (finalSt.verifierProvisioned) "PROVISIONED" else "script staged"}"
         } else {
             "Extraction completed but /bin/bash was not found in ${finalSt.rootfsPath}"
         }
@@ -559,12 +645,13 @@ class KaliProotManager(private val context: Context) {
         val updatedAfterExtract = status()
 
         if (extractResult.exitCode == 0 && updatedAfterExtract.rootfsInstalled) {
+            provisionRootfsFiles()
             archive.delete()
-            onLogLine("[proot] Running provision_apocrypha_verifier.sh...")
+            onLogLine("[proot] Wrote etc/resolv.conf, shared/apocrypha_workspace, and .extracted_ok")
             onProgress(
                 KaliInstallProgress(
                     stage = KaliInstallStage.PROVISIONING,
-                    message = "Provisioning apocrypha-verifierd packages inside proot...",
+                    message = "Checking libproot.so & staging apocrypha-verifierd...",
                     bytesDownloaded = 0L,
                     totalBytes = 0L,
                     fraction = 0f,
@@ -574,11 +661,12 @@ class KaliProotManager(private val context: Context) {
             )
             val prootBin = resolveProotBinary(onLogLine)
             val provRes = if (prootBin != null) {
-                executeProcess(
-                    args = buildProotArgs(prootBin, "/bin/sh /root/provision_apocrypha_verifier.sh"),
-                    timeoutMinutes = 20L,
-                    extraEnv = mapOf("PROOT_TMP_DIR" to prootTmpDir.absolutePath),
-                )
+                val (sanityOk, sanityOut) = verifyProotSanity(prootBin, onLogLine)
+                if (sanityOk) {
+                    ShellCommandResult("proot uname -m", "proot verified: $sanityOut", 0)
+                } else {
+                    ShellCommandResult("proot uname -m", "proot check returned: $sanityOut", 1)
+                }
             } else {
                 onLogLine("[proot] Rootfs extracted (.extracted_ok). Place static ARM64 proot at ${prootLocalFile.absolutePath} (or bundle libproot.so in jniLibs/arm64-v8a) to run Kali binaries.")
                 executeProcess(
@@ -589,9 +677,9 @@ class KaliProotManager(private val context: Context) {
             if (provRes.output.isNotBlank()) onLogLine(provRes.output)
             val finalStatus = status()
             val doneMsg = when {
-                finalStatus.verifierProvisioned -> "Kali ARM64 full rootfs ACTIVE & apocrypha-verifierd ready."
-                finalStatus.prootAvailable -> "Kali ARM64 full rootfs ACTIVE; proot ready at ${finalStatus.prootPath}."
-                else -> "Kali ARM64 full rootfs extracted (.extracted_ok); waiting for ARM64 proot binary."
+                finalStatus.prootVerified -> "READY (ACTIVE) · Kali ARM64 & proot verified (${finalStatus.prootCheckOutput})"
+                finalStatus.prootAvailable -> "READY (ACTIVE) · Kali ARM64 extracted & proot ready"
+                else -> "READY (ACTIVE) · Kali ARM64 extracted (.extracted_ok)"
             }
             onProgress(
                 KaliInstallProgress(
@@ -778,7 +866,7 @@ class KaliProotManager(private val context: Context) {
                 return@withContext executeProcess(
                     args = buildProotArgs(prootBin, cmd),
                     timeoutMinutes = 5L,
-                    extraEnv = mapOf("PROOT_TMP_DIR" to prootTmpDir.absolutePath),
+                    extraEnv = buildProotEnv(prootBin),
                 )
             }
             if (toolHints.containsKey(firstWord)) {

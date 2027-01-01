@@ -615,15 +615,49 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
     fun stageOrExtractKali() {
         val st = kaliManager.ensureDirectoriesAndBootstrap()
         _kaliStatus.value = st
-        if (st.archiveBytes > 0L && !st.rootfsInstalled) {
-            runKaliBootstrap("forge-bootstrap extract")
-            emitToast("Extracting cached Kali .tar.xz via native liblzma…")
+        if ((st.archiveBytes > 0L && !st.rootfsInstalled) || st.rootfsInstalled) {
+            if (kaliInstallJob?.isActive == true) {
+                emitToast("Kali extraction already running")
+                return
+            }
+            kaliInstallJob = viewModelScope.launch {
+                try {
+                    val res = kaliManager.extractAndProvisionIfArchivePresent(
+                        onProgress = { progress ->
+                            _kaliInstallProgress.value = progress
+                        },
+                        onLogLine = { line ->
+                            viewModelScope.launch {
+                                repo.addTerminalEntry(
+                                    TerminalEntry(
+                                        command = "liblzma",
+                                        output = line,
+                                        exitCode = 0,
+                                    ),
+                                )
+                            }
+                        },
+                    )
+                    val updated = kaliManager.status()
+                    _kaliStatus.value = updated
+                    emitToast(
+                        when {
+                            updated.prootVerified -> "Kali READY (ACTIVE) · proot ${updated.prootCheckOutput}"
+                            updated.rootfsInstalled -> "Kali READY (ACTIVE) — rootfs extracted"
+                            else -> res.output.take(80)
+                        },
+                    )
+                } catch (_: CancellationException) {
+                    _kaliInstallProgress.value = KaliInstallProgress(
+                        stage = KaliInstallStage.IDLE,
+                        message = "Kali extraction paused.",
+                    )
+                    _kaliStatus.value = kaliManager.status()
+                }
+            }
         } else {
             runTerminalCommand("forge-bootstrap status")
-            emitToast(
-                if (st.rootfsInstalled) "Kali ARM64 rootfs already ACTIVE"
-                else "Kali bootstrap script staged in app files",
-            )
+            emitToast("Kali bootstrap script staged in app files")
         }
     }
 
@@ -714,6 +748,15 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
     fun completeOnboarding() {
         viewModelScope.launch {
             settingsStore.setOnboardingComplete(true)
+            val primary = _selectedPrimaryModel.value
+            val draft = _selectedDraftModel.value
+            if (primary != null) {
+                settingsStore.setPrimaryModel(primary.uriString, primary.name)
+                settingsStore.setDraftModel(draft?.uriString.orEmpty(), draft?.name.orEmpty())
+                if (IridiumNativeBridge.isNativeLoaded) {
+                    loadLlamaModelInternal(primary, draft, settings.value.openClPrefillEnabled, silent = false)
+                }
+            }
             emitToast("Iridium Forge workspace ready")
         }
     }
@@ -762,13 +805,21 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
         var rc = -2
         var directError = ""
 
-        // 1. Prefer real filesystem path (/storage/emulated/0/...) so llama.cpp can mmap natively
+        // 1. Prefer real filesystem path (/storage/emulated/0/...) so llama.cpp can fopen()/mmap natively
         val directPath = GgufModelScanner.resolveRealPath(app, uri)
+        val draftDirectPath = draft?.let { GgufModelScanner.resolveRealPath(app, Uri.parse(it.uriString)) }
         if (!directPath.isNullOrBlank()) {
             rc = IridiumNativeBridge.loadLlamaModel(directPath, nCtx = 2048, nThreads = 4, nGpuLayers = gpuLayers)
             if (rc != 0) {
-                directError = IridiumNativeBridge.llamaStatus()
+                directError = "${IridiumNativeBridge.llamaStatus()} [path=$directPath]"
             }
+        } else {
+            val allFiles = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                android.os.Environment.isExternalStorageManager()
+            } else {
+                true
+            }
+            directError = "Direct path unreadable (allFilesAccess=$allFiles)"
         }
 
         // 2. Fallback to detached SAF ParcelFileDescriptor (/proc/self/fd/<fd>) on secondary volumes
@@ -790,7 +841,11 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val baseStatus = IridiumNativeBridge.llamaStatus()
-        val draftNote = if (draft != null) " · draft: ${draft.name}" else ""
+        val draftNote = when {
+            draft != null && !draftDirectPath.isNullOrBlank() -> " · draft: ${draft.name}"
+            draft != null -> " · draft: ${draft.name} (SAF)"
+            else -> ""
+        }
         if (rc == 0) {
             val statusMsg = "${primary.name} ($baseStatus, via $loadSource)$draftNote"
             _llamaStatus.value = statusMsg

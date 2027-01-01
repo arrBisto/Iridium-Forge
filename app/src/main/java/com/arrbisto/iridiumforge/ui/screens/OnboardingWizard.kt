@@ -2,6 +2,8 @@ package com.arrbisto.iridiumforge.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -49,10 +51,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.arrbisto.iridiumforge.core.ForgeSettings
+import com.arrbisto.iridiumforge.core.GgufModelItem
+import com.arrbisto.iridiumforge.core.GgufModelScanner
 import com.arrbisto.iridiumforge.core.KaliEnvironmentStatus
 import com.arrbisto.iridiumforge.core.KaliInstallProgress
 import com.arrbisto.iridiumforge.core.KaliInstallStage
 import com.arrbisto.iridiumforge.ui.components.GlassCard
+import com.arrbisto.iridiumforge.ui.components.ModelSelectorDropdowns
 import com.arrbisto.iridiumforge.ui.components.StatusPill
 import com.example.R
 import com.example.ui.theme.CyanHairlineStrong
@@ -72,10 +77,15 @@ fun OnboardingWizard(
     kaliStatus: KaliEnvironmentStatus,
     kaliProgress: KaliInstallProgress,
     discoveredModels: List<String>,
+    availableModels: List<GgufModelItem>,
+    selectedPrimaryModel: GgufModelItem?,
+    selectedDraftModel: GgufModelItem?,
     agenticEnabled: Boolean,
     onPickModelsFolder: () -> Unit,
     onPickExportFolder: () -> Unit,
     onScanModels: () -> Unit,
+    onSelectPrimaryModel: (GgufModelItem) -> Unit,
+    onSelectDraftModel: (GgufModelItem?) -> Unit,
     onStageKali: () -> Unit,
     onInstallFullKali: () -> Unit,
     onCancelKaliInstall: () -> Unit,
@@ -83,6 +93,11 @@ fun OnboardingWizard(
 ) {
     val context = LocalContext.current
     val hasOverlay = Settings.canDrawOverlays(context)
+    val hasAllFilesAccess = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Environment.isExternalStorageManager()
+    } else {
+        true
+    }
 
     Column(
         modifier = Modifier
@@ -153,7 +168,7 @@ fun OnboardingWizard(
                         }
                     }
                     Text(
-                        "Link your Offline Models folder and default Export Path without broad storage permissions.",
+                        "Link your Offline Models folder and default Export Path. Grant All Files Access so llama.cpp can mmap multi-GB .gguf files directly without FUSE fd limits.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MistGray,
                     )
@@ -174,6 +189,30 @@ fun OnboardingWizard(
                             Text(if (settings.exportFolderUri.isBlank()) "Export Path" else "Export Linked", color = ElectricCyan)
                         }
                     }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                            Uri.parse("package:${context.packageName}"),
+                                        ),
+                                    )
+                                }.onFailure {
+                                    context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                }
+                            },
+                            border = BorderStroke(1.dp, if (hasAllFilesAccess) GatePass else CyanHairlineStrong),
+                            modifier = Modifier.fillMaxWidth().testTag("wizard_all_files_access_btn"),
+                        ) {
+                            Text(
+                                text = if (hasAllFilesAccess) "All Files Access ON (Direct mmap)" else "Grant All Files Access (Direct mmap)",
+                                color = if (hasAllFilesAccess) GatePass else ElectricCyan,
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = onScanModels,
@@ -184,11 +223,24 @@ fun OnboardingWizard(
                         Spacer(Modifier.width(6.dp))
                         Text("Auto-Scan Existing .gguf Models", color = ElectricCyan)
                     }
-                    if (discoveredModels.isNotEmpty()) {
+                    if (settings.modelsFolderUri.isNotBlank() || availableModels.isNotEmpty() || discoveredModels.isNotEmpty()) {
                         Spacer(Modifier.height(6.dp))
-                        discoveredModels.forEach { m ->
-                            Text("• $m", style = MaterialTheme.typography.labelSmall, color = GatePass)
-                        }
+                        Text(
+                            text = "${GgufModelScanner.formatFolderLabel(settings.modelsFolderUri)} · ${availableModels.size} .gguf file(s)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (availableModels.isEmpty()) MistGray else GatePass,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        ModelSelectorDropdowns(
+                            availableModels = availableModels,
+                            selectedPrimaryModel = selectedPrimaryModel,
+                            selectedDraftModel = selectedDraftModel,
+                            fallbackPrimaryName = settings.primaryModelName,
+                            onSelectPrimaryModel = onSelectPrimaryModel,
+                            onSelectDraftModel = onSelectDraftModel,
+                            primaryTag = "wizard_primary_model_dropdown",
+                            draftTag = "wizard_draft_model_dropdown",
+                        )
                     }
                 }
             }
@@ -253,8 +305,7 @@ fun OnboardingWizard(
                     KaliInstallStage.PROVISIONING,
                 )
                 val pillText = when {
-                    kaliStatus.rootfsInstalled && kaliStatus.verifierProvisioned -> "READY"
-                    kaliStatus.rootfsInstalled -> "INSTALLED"
+                    kaliStatus.rootfsInstalled -> "READY (ACTIVE)"
                     isKaliActive -> kaliProgress.stage.name.replace('_', ' ')
                     kaliProgress.stage == KaliInstallStage.ERROR -> "ERROR"
                     kaliStatus.archiveVerified -> "VERIFIED"
@@ -282,14 +333,26 @@ fun OnboardingWizard(
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Resumable download of official Kali Rolling full arm64 rootfs with SHA-256 verification and apocrypha-verifierd provisioning (symengine, capstone, unicorn, mpfr, z3, sympy).",
+                        "Resumable download of official Kali Rolling full arm64 rootfs with SHA-256 verification, native liblzma extraction, resolv.conf setup, and libproot.so check.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MistGray,
                     )
+                    if (kaliStatus.rootfsInstalled && !isKaliActive) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = when {
+                                kaliStatus.prootVerified -> "proot sanity check OK (${kaliStatus.prootCheckOutput}) · ready for bash"
+                                kaliStatus.prootAvailable -> "proot binary found (${kaliStatus.prootPath})"
+                                else -> "Rootfs extracted (.extracted_ok) — awaiting libproot.so"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (kaliStatus.prootAvailable) GatePass else GateWarn,
+                        )
+                    }
                     if (isKaliActive || kaliProgress.stage == KaliInstallStage.ERROR || kaliProgress.stage == KaliInstallStage.COMPLETED || kaliStatus.partialBytes > 0L) {
                         Spacer(Modifier.height(8.dp))
                         if (isKaliActive) {
-                            if (kaliProgress.fraction > 0f && kaliProgress.stage in listOf(KaliInstallStage.DOWNLOADING, KaliInstallStage.VERIFYING_SHA256)) {
+                            if (kaliProgress.fraction > 0f && kaliProgress.stage in listOf(KaliInstallStage.DOWNLOADING, KaliInstallStage.VERIFYING_SHA256, KaliInstallStage.EXTRACTING)) {
                                 LinearProgressIndicator(
                                     progress = { kaliProgress.fraction },
                                     modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)).testTag("wizard_kali_progress_bar"),
