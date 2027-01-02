@@ -304,6 +304,7 @@ private fun IridiumForgeApp(vm: ForgeViewModel = viewModel()) {
                     entries = terminalEntries,
                     onRunCommand = vm::runTerminalCommand,
                     onRunBootstrap = { vm.runKaliBootstrap("forge-bootstrap install") },
+                    onProvisionTools = vm::provisionKaliReTools,
                     onRefreshStatus = vm::refreshKaliStatus,
                 )
 

@@ -49,7 +49,20 @@ int forge_ingest_fd(int fd, uint64_t byte_len, ForgeBinaryProbe* out_probe);
 int forge_compile_iridium(const char* source_utf8, size_t source_len, ForgeGateReport* out_report);
 uint32_t forge_adblock_match_host(const char* host_utf8, size_t host_len);
 uint32_t forge_simhash_distance(const uint8_t* a32, const uint8_t* b32);
+typedef void (*ForgePtyOutputCb)(const char* chunk_utf8, void* user_data);
+
 int forge_proot_status(const char* rootfs_path);
+int forge_pty_run_stream(const char* const* argv,
+                         const char* const* envp,
+                         const char* cwd,
+                         int cols,
+                         int rows,
+                         int timeout_sec,
+                         ForgePtyOutputCb out_cb,
+                         void* user_data,
+                         char* out_buf,
+                         size_t out_cap,
+                         int* out_exit_code);
 int forge_voice_select(const char* voice_id);
 void forge_llama_set_kernel_prompt(const char* kernel_prompt_utf8);
 int forge_llama_load_model(const char* model_path, int n_ctx, int n_threads, int n_gpu_layers);

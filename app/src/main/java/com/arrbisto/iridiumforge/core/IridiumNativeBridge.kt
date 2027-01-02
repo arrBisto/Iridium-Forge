@@ -8,6 +8,10 @@ interface TokenStreamListener {
     fun onToken(piece: String, tokensPerSec: Float)
 }
 
+interface PtyOutputListener {
+    fun onOutput(chunk: String)
+}
+
 object IridiumNativeBridge {
     val isNativeLoaded: Boolean = try {
         System.loadLibrary("iridium_forge")
@@ -43,6 +47,16 @@ object IridiumNativeBridge {
     ): String
     external fun nativeExtractTarXz(archivePath: String, destDir: String, listener: ExtractProgressListener?): Int
     external fun nativeExtractLastError(): String
+    external fun nativeExecPty(
+        args: Array<String>,
+        env: Array<String>,
+        cwd: String,
+        cols: Int,
+        rows: Int,
+        timeoutSec: Int,
+        outExitCode: IntArray,
+        listener: PtyOutputListener?,
+    ): String
 
     fun runtimeSummary(): String {
         return if (isNativeLoaded) {
@@ -180,5 +194,32 @@ object IridiumNativeBridge {
         } else {
             "libiridium_forge.so not loaded"
         }
+    }
+
+    fun execPty(
+        args: List<String>,
+        env: Map<String, String>,
+        cwd: String,
+        cols: Int = 100,
+        rows: Int = 32,
+        timeoutSec: Int = 300,
+        listener: PtyOutputListener? = null,
+    ): Pair<String, Int>? {
+        if (!isNativeLoaded || args.isEmpty()) return null
+        val exitCodeArr = IntArray(1) { -1 }
+        val envArray = env.entries.map { (k, v) -> "$k=$v" }.toTypedArray()
+        val output = runCatching {
+            nativeExecPty(
+                args = args.toTypedArray(),
+                env = envArray,
+                cwd = cwd,
+                cols = cols,
+                rows = rows,
+                timeoutSec = timeoutSec,
+                outExitCode = exitCodeArr,
+                listener = listener,
+            )
+        }.getOrNull() ?: return null
+        return output to exitCodeArr[0]
     }
 }

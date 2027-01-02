@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <jni.h>
+#include <new>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -531,4 +532,145 @@ Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeExtractTarXz(
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeExtractLastError(JNIEnv* env, jobject /*thiz*/) {
     return env->NewStringUTF(forge_extract_last_error());
+}
+
+namespace {
+struct JniPtyOutputCtx {
+    JNIEnv* env;
+    jobject listener;
+    jmethodID method_id;
+};
+
+void jni_pty_output_bridge(const char* chunk_utf8, void* user_data) {
+    auto* ctx = static_cast<JniPtyOutputCtx*>(user_data);
+    if (ctx == nullptr || ctx->env == nullptr || ctx->listener == nullptr || ctx->method_id == nullptr) {
+        return;
+    }
+    jstring jchunk = ctx->env->NewStringUTF(chunk_utf8 ? chunk_utf8 : "");
+    ctx->env->CallVoidMethod(ctx->listener, ctx->method_id, jchunk);
+    if (jchunk != nullptr) {
+        ctx->env->DeleteLocalRef(jchunk);
+    }
+    if (ctx->env->ExceptionCheck()) {
+        ctx->env->ExceptionClear();
+    }
+}
+
+void release_jstring_array(JNIEnv* env, jobjectArray arr, const char** c_strs, jsize count) noexcept {
+    if (arr != nullptr && c_strs != nullptr) {
+        for (jsize i = 0; i < count; ++i) {
+            if (c_strs[i] != nullptr) {
+                auto jstr = static_cast<jstring>(env->GetObjectArrayElement(arr, i));
+                if (jstr != nullptr) {
+                    env->ReleaseStringUTFChars(jstr, c_strs[i]);
+                    env->DeleteLocalRef(jstr);
+                }
+            }
+        }
+    }
+    delete[] c_strs;
+}
+} // namespace
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_arrbisto_iridiumforge_core_IridiumNativeBridge_nativeExecPty(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jobjectArray args_arr,
+    jobjectArray env_arr,
+    jstring cwd,
+    jint cols,
+    jint rows,
+    jint timeout_sec,
+    jintArray out_exit_code,
+    jobject listener) {
+    if (args_arr == nullptr) {
+        return env->NewStringUTF("Missing PTY argv");
+    }
+    const jsize argc = env->GetArrayLength(args_arr);
+    if (argc <= 0) {
+        return env->NewStringUTF("Empty PTY argv");
+    }
+
+    auto** argv = new (std::nothrow) const char*[static_cast<size_t>(argc + 1)];
+    if (argv == nullptr) {
+        return env->NewStringUTF("Out of memory allocating PTY argv");
+    }
+    for (jsize i = 0; i <= argc; ++i) argv[i] = nullptr;
+
+    for (jsize i = 0; i < argc; ++i) {
+        auto jstr = static_cast<jstring>(env->GetObjectArrayElement(args_arr, i));
+        if (jstr != nullptr) {
+            argv[i] = env->GetStringUTFChars(jstr, nullptr);
+            env->DeleteLocalRef(jstr);
+        } else {
+            argv[i] = "";
+        }
+    }
+
+    const jsize envc = (env_arr != nullptr) ? env->GetArrayLength(env_arr) : 0;
+    const char** envp = nullptr;
+    if (envc > 0) {
+        envp = new (std::nothrow) const char*[static_cast<size_t>(envc + 1)];
+        if (envp != nullptr) {
+            for (jsize i = 0; i <= envc; ++i) envp[i] = nullptr;
+            for (jsize i = 0; i < envc; ++i) {
+                auto jstr = static_cast<jstring>(env->GetObjectArrayElement(env_arr, i));
+                if (jstr != nullptr) {
+                    envp[i] = env->GetStringUTFChars(jstr, nullptr);
+                    env->DeleteLocalRef(jstr);
+                }
+            }
+        }
+    }
+
+    const char* cwd_c = (cwd != nullptr) ? env->GetStringUTFChars(cwd, nullptr) : nullptr;
+
+    JniPtyOutputCtx cb_ctx{env, nullptr, nullptr};
+    ForgePtyOutputCb cb_ptr = nullptr;
+    if (listener != nullptr) {
+        jclass cls = env->GetObjectClass(listener);
+        if (cls != nullptr) {
+            jmethodID mid = env->GetMethodID(cls, "onOutput", "(Ljava/lang/String;)V");
+            if (mid != nullptr) {
+                cb_ctx.listener = listener;
+                cb_ctx.method_id = mid;
+                cb_ptr = jni_pty_output_bridge;
+            }
+            env->DeleteLocalRef(cls);
+        }
+    }
+
+    constexpr size_t kOutCap = 65536u;
+    auto* out_buf = new (std::nothrow) char[kOutCap];
+    if (out_buf != nullptr) out_buf[0] = '\0';
+
+    int exit_code = -1;
+    forge_pty_run_stream(
+        argv,
+        envp,
+        cwd_c,
+        cols,
+        rows,
+        timeout_sec,
+        cb_ptr,
+        &cb_ctx,
+        out_buf,
+        out_buf != nullptr ? kOutCap : 0u,
+        &exit_code);
+
+    if (out_exit_code != nullptr && env->GetArrayLength(out_exit_code) >= 1) {
+        jint val = static_cast<jint>(exit_code);
+        env->SetIntArrayRegion(out_exit_code, 0, 1, &val);
+    }
+
+    if (cwd_c != nullptr) env->ReleaseStringUTFChars(cwd, cwd_c);
+    release_jstring_array(env, args_arr, argv, argc);
+    if (envp != nullptr) {
+        release_jstring_array(env, env_arr, envp, envc);
+    }
+
+    jstring res = env->NewStringUTF(out_buf != nullptr ? out_buf : "");
+    delete[] out_buf;
+    return res;
 }

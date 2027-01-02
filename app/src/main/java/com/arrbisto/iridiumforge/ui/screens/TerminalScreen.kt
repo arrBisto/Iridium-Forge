@@ -97,6 +97,7 @@ fun TerminalScreen(
     entries: List<TerminalEntry>,
     onRunCommand: (String) -> Unit,
     onRunBootstrap: () -> Unit,
+    onProvisionTools: () -> Unit,
     onRefreshStatus: () -> Unit,
 ) {
     var cmdField by remember { mutableStateOf(TextFieldValue("")) }
@@ -222,7 +223,12 @@ fun TerminalScreen(
                         )
                     }
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         OutlinedButton(
                             onClick = onRunBootstrap,
                             border = BorderStroke(1.dp, CyanHairlineStrong),
@@ -231,6 +237,15 @@ fun TerminalScreen(
                             Icon(Icons.Default.Build, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Run Bootstrap", color = ElectricCyan, style = MaterialTheme.typography.labelMedium)
+                        }
+                        OutlinedButton(
+                            onClick = onProvisionTools,
+                            border = BorderStroke(1.dp, CyanHairlineStrong),
+                            modifier = Modifier.testTag("terminal_provision_tools_btn"),
+                        ) {
+                            Icon(Icons.Default.Build, contentDescription = null, tint = GatePass, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Provision RE & Verifier Tools", color = GatePass, style = MaterialTheme.typography.labelMedium)
                         }
                         OutlinedButton(
                             onClick = onRefreshStatus,

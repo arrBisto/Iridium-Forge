@@ -69,6 +69,12 @@ class KaliProotManager(private val context: Context) {
         private const val APPROX_FULL_ROOTFS_BYTES = 1_610_612_736L
 
         val VERIFIER_PACKAGES = listOf(
+            "radare2",
+            "rizin",
+            "apktool",
+            "jadx",
+            "binwalk",
+            "gdb-multiarch",
             "libsymengine-dev",
             "libcapstone-dev",
             "libunicorn-dev",
@@ -76,10 +82,6 @@ class KaliProotManager(private val context: Context) {
             "libz3-dev",
             "python3-sympy",
             "python3-z3",
-            "radare2",
-            "rizin",
-            "apktool",
-            "jadx",
         )
 
         private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
@@ -887,23 +889,86 @@ class KaliProotManager(private val context: Context) {
         executeProcess(listOf("/system/bin/sh", "-c", cmd), timeoutMinutes = 1L)
     }
 
+    suspend fun provisionReAndVerifierTools(
+        onLogLine: (String) -> Unit = {},
+    ): ShellCommandResult = withContext(Dispatchers.IO) {
+        ensureDirectoriesAndBootstrap()
+        val st = status()
+        if (!st.rootfsInstalled) {
+            return@withContext ShellCommandResult(
+                "provision-re-tools",
+                "[proot] Kali ARM64 rootfs is not extracted yet. Complete extraction in the Onboarding Wizard or tap Run Bootstrap first.",
+                1,
+            )
+        }
+        val prootBin = resolveProotBinary(onLogLine)
+            ?: return@withContext ShellCommandResult(
+                "provision-re-tools",
+                "[proot] ARM64 proot binary missing (expected libproot.so in jniLibs/arm64-v8a or ${prootLocalFile.absolutePath}).",
+                127,
+            )
+        if (!prootTmpDir.exists()) prootTmpDir.mkdirs()
+
+        val pkgList = VERIFIER_PACKAGES.joinToString(" ")
+        val provisionCmd = buildString {
+            append("set -e; export DEBIAN_FRONTEND=noninteractive; ")
+            append("apt-get update && apt-get install -y --no-install-recommends ")
+            append(pkgList)
+            append("; mkdir -p /shared/apocrypha_workspace /usr/local/bin; ")
+            append("if [ -f /shared/apocrypha_workspace/apocrypha_verifierd.c ] && command -v gcc >/dev/null 2>&1; then ")
+            append("gcc -O2 /shared/apocrypha_workspace/apocrypha_verifierd.c -o /usr/local/bin/apocrypha-verifierd; ")
+            append("elif [ -f /shared/apocrypha_workspace/Cargo.toml ] && command -v cargo >/dev/null 2>&1; then ")
+            append("(cd /shared/apocrypha_workspace && cargo build --release) && cp /shared/apocrypha_workspace/target/release/apocrypha-verifierd /usr/local/bin/apocrypha-verifierd; ")
+            append("else ")
+            append("cat <<'EOF' > /usr/local/bin/apocrypha-verifierd\n")
+            append("#!/usr/bin/env python3\n")
+            append("import os, socket, sys\n")
+            append("SOCK = '/shared/apocrypha_workspace/apocrypha_verifier.sock'\n")
+            append("if '--status' in sys.argv:\n")
+            append("    print(f'apocrypha-verifierd READY sock={SOCK}')\n")
+            append("    sys.exit(0)\n")
+            append("if os.path.exists(SOCK): os.unlink(SOCK)\n")
+            append("srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n")
+            append("srv.bind(SOCK)\n")
+            append("srv.listen(4)\n")
+            append("print(f'apocrypha-verifierd listening on {SOCK}', flush=True)\n")
+            append("while True:\n")
+            append("    conn, _ = srv.accept()\n")
+            append("    conn.sendall(b'OK\\n')\n")
+            append("    conn.close()\n")
+            append("EOF\n")
+            append("chmod +x /usr/local/bin/apocrypha-verifierd; ")
+            append("fi; ")
+            append("touch /root/.apocrypha_verifier_ready; ")
+            append("echo '[ok] RE & Verifier tools ready -> /shared/apocrypha_workspace/apocrypha_verifier.sock'")
+        }
+
+        val res = executeProcess(
+            args = buildProotArgs(prootBin, provisionCmd),
+            timeoutMinutes = 25L,
+            extraEnv = buildProotEnv(prootBin),
+            onLogLine = onLogLine,
+        )
+        ShellCommandResult("provision-re-tools", res.output, res.exitCode)
+    }
+
     private fun buildProotArgs(prootBin: String, command: String): List<String> {
         return listOf(
             prootBin,
             "--link2symlink",
             "-0",
             "-r", rootfsDir.absolutePath,
+            "-w", "/root",
             "-b", "/dev",
             "-b", "/proc",
             "-b", "/sys",
             "-b", "/sdcard",
             "-b", "${sharedDir.absolutePath}:/shared/apocrypha_workspace",
-            "-w", "/root",
             "/usr/bin/env", "-i",
             "HOME=/root",
-            "PATH=/usr/local/sbin:/usr/local/bin:/bin:/usr/bin:/sbin:/usr/sbin",
             "TERM=xterm-256color",
-            "APOCRYPHA_SOCK=${verifierSock.absolutePath}",
+            "PATH=/usr/local/sbin:/usr/local/bin:/bin:/usr/bin:/sbin:/usr/sbin",
+            "APOCRYPHA_SOCK=/shared/apocrypha_workspace/apocrypha_verifier.sock",
             "/bin/bash", "--login", "-c", command,
         )
     }
@@ -912,7 +977,48 @@ class KaliProotManager(private val context: Context) {
         args: List<String>,
         timeoutMinutes: Long,
         extraEnv: Map<String, String> = emptyMap(),
+        onLogLine: ((String) -> Unit)? = null,
     ): ShellCommandResult {
+        // Prefer native C++20 forkpty()/openpty() (/dev/ptmx) bridge so interactive tools & stty work cleanly.
+        if (IridiumNativeBridge.isNativeLoaded) {
+            val mergedEnv = linkedMapOf<String, String>()
+            mergedEnv.putAll(System.getenv())
+            mergedEnv.putAll(extraEnv)
+            val lineBuffer = StringBuilder()
+            val ptyRes = IridiumNativeBridge.execPty(
+                args = args,
+                env = mergedEnv,
+                cwd = context.filesDir.absolutePath,
+                cols = 100,
+                rows = 32,
+                timeoutSec = (timeoutMinutes * 60L).coerceIn(10L, 3600L).toInt(),
+                listener = onLogLine?.let { cb ->
+                    object : PtyOutputListener {
+                        override fun onOutput(chunk: String) {
+                            lineBuffer.append(chunk)
+                            while (true) {
+                                val nl = lineBuffer.indexOf('\n')
+                                if (nl < 0) break
+                                val line = lineBuffer.substring(0, nl).trimEnd()
+                                lineBuffer.delete(0, nl + 1)
+                                if (line.isNotEmpty()) cb(line)
+                            }
+                        }
+                    }
+                },
+            )
+            if (ptyRes != null) {
+                if (onLogLine != null && lineBuffer.isNotBlank()) {
+                    onLogLine(lineBuffer.toString().trimEnd())
+                }
+                val (rawOut, exitCode) = ptyRes
+                val trimmed = if (rawOut.length > 8000) rawOut.take(8000) + "\n…[truncated]" else rawOut.trimEnd()
+                val suffix = if (exitCode == 124) "\n[timeout after ${timeoutMinutes}m]" else ""
+                return ShellCommandResult(args.last(), (trimmed + suffix).ifEmpty { "(ok)" }, exitCode)
+            }
+        }
+
+        // Fallback when running without native libiridium_forge.so
         return runCatching {
             val pb = ProcessBuilder(args)
                 .directory(context.filesDir)

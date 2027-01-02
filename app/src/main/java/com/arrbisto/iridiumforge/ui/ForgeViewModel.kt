@@ -670,6 +670,47 @@ class ForgeViewModel(application: Application) : AndroidViewModel(application) {
         _kaliStatus.value = kaliManager.ensureDirectoriesAndBootstrap()
     }
 
+    fun provisionKaliReTools() {
+        if (kaliInstallJob?.isActive == true) {
+            emitToast("Kali provisioning already running")
+            return
+        }
+        kaliInstallJob = viewModelScope.launch {
+            repo.addTerminalEntry(
+                TerminalEntry(
+                    command = "provision-re-tools",
+                    output = "Starting apt-get install of RE & Verifier toolchain inside Kali ARM64 PTY…",
+                    exitCode = 0,
+                ),
+            )
+            val res = kaliManager.provisionReAndVerifierTools(
+                onLogLine = { line ->
+                    viewModelScope.launch {
+                        repo.addTerminalEntry(
+                            TerminalEntry(
+                                command = "apt/verifier",
+                                output = line,
+                                exitCode = 0,
+                            ),
+                        )
+                    }
+                },
+            )
+            repo.addTerminalEntry(
+                TerminalEntry(
+                    command = res.command,
+                    output = res.output,
+                    exitCode = res.exitCode,
+                ),
+            )
+            _kaliStatus.value = kaliManager.status()
+            emitToast(
+                if (res.exitCode == 0) "RE & Verifier tools provisioned"
+                else "Tool provisioning error (exit ${res.exitCode})",
+            )
+        }
+    }
+
     fun startFullKaliInstall() {
         if (kaliInstallJob?.isActive == true) {
             emitToast("Kali rootfs download already running")

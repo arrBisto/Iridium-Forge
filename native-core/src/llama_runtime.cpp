@@ -65,7 +65,11 @@ void pin_big_little_perf_cores() noexcept {
         CPU_SET(5, &mask);
         CPU_SET(6, &mask);
         CPU_SET(7, &mask);
+#if defined(__ANDROID__)
+        sched_setaffinity(gettid(), sizeof(cpu_set_t), &mask);
+#else
         sched_setaffinity(0, sizeof(cpu_set_t), &mask);
+#endif
     }
 #endif
 }
@@ -458,6 +462,7 @@ int LlamaRuntime::load_model(const char* model_path,
         return -3;
     }
 
+    llama_set_n_threads(ctx, n_threads_, n_threads_);
     model_ = mdl;
     ctx_ = ctx;
     kv_rm_supported_ = true;
@@ -540,6 +545,7 @@ int LlamaRuntime::load_draft_model(const char* draft_path) noexcept {
         return -4;
     }
 
+    llama_set_n_threads(dctx, n_threads_, n_threads_);
     draft_model_ = dmdl;
     draft_ctx_ = dctx;
     draft_kv_rm_supported_ = true;
@@ -633,6 +639,7 @@ int LlamaRuntime::generate_stream(const char* prompt_utf8,
     clear_last_llama_error();
     auto* mdl = static_cast<llama_model*>(model_);
     auto* ctx = static_cast<llama_context*>(ctx_);
+    llama_set_n_threads(ctx, n_threads_, n_threads_);
     const llama_vocab* vocab = llama_model_get_vocab(mdl);
     llama_memory_t mem = llama_get_memory(ctx);
 
@@ -796,6 +803,48 @@ int LlamaRuntime::generate_stream(const char* prompt_utf8,
         return i;
     };
 
+    int pending_tokens_since_flush = 0;
+
+    auto flush_token_cb = [&](int generated_tokens,
+                              unsigned char* utf8_pending,
+                              size_t& pending_len,
+                              const std::chrono::steady_clock::time_point& gen_start,
+                              bool force_flush) {
+        if (token_cb == nullptr || pending_len == 0u) return;
+        const size_t ready = complete_utf8_len(utf8_pending, pending_len);
+        if (ready == 0u) return;
+        bool has_newline = false;
+        for (size_t k = 0u; k < ready; ++k) {
+            if (utf8_pending[k] == '\n') {
+                has_newline = true;
+                break;
+            }
+        }
+        // Stream progressively every 2 tokens (or immediately on newline / buffer pressure / final flush)
+        if (!force_flush && !has_newline && pending_tokens_since_flush < 2 && pending_len < 192u) {
+            return;
+        }
+        char emit_buf[256];
+        std::memcpy(emit_buf, utf8_pending, ready);
+        for (size_t k = 0u; k < ready; ++k) {
+            if (emit_buf[k] == '\0') emit_buf[k] = ' ';
+        }
+        emit_buf[ready] = '\0';
+        const size_t rem = pending_len - ready;
+        if (rem > 0u) {
+            std::memmove(utf8_pending, utf8_pending + ready, rem);
+        }
+        pending_len = rem;
+        pending_tokens_since_flush = 0;
+
+        const auto now = std::chrono::steady_clock::now();
+        const double elapsed_s = std::chrono::duration<double>(now - gen_start).count();
+        const float tps = (elapsed_s > 0.001)
+            ? static_cast<float>(generated_tokens / elapsed_s)
+            : 0.0f;
+        token_cb(emit_buf, tps, user_data);
+    };
+
     auto emit_token = [&](llama_token tok,
                           int generated_tokens,
                           size_t& written,
@@ -820,28 +869,9 @@ int LlamaRuntime::generate_stream(const char* prompt_utf8,
                 if (pcopy > 0u) {
                     std::memcpy(utf8_pending + pending_len, piece, pcopy);
                     pending_len += pcopy;
+                    ++pending_tokens_since_flush;
                 }
-                const size_t ready = complete_utf8_len(utf8_pending, pending_len);
-                if (ready > 0u) {
-                    char emit_buf[256];
-                    std::memcpy(emit_buf, utf8_pending, ready);
-                    for (size_t k = 0u; k < ready; ++k) {
-                        if (emit_buf[k] == '\0') emit_buf[k] = ' ';
-                    }
-                    emit_buf[ready] = '\0';
-                    const size_t rem = pending_len - ready;
-                    if (rem > 0u) {
-                        std::memmove(utf8_pending, utf8_pending + ready, rem);
-                    }
-                    pending_len = rem;
-
-                    const auto now = std::chrono::steady_clock::now();
-                    const double elapsed_s = std::chrono::duration<double>(now - gen_start).count();
-                    const float tps = (elapsed_s > 0.001)
-                        ? static_cast<float>(generated_tokens / elapsed_s)
-                        : 0.0f;
-                    token_cb(emit_buf, tps, user_data);
-                }
+                flush_token_cb(generated_tokens, utf8_pending, pending_len, gen_start, false);
             }
         }
         return written < out_cap - 1u;
@@ -976,6 +1006,8 @@ int LlamaRuntime::generate_stream(const char* prompt_utf8,
             pending_tok = llama_sampler_sample(sampler, ctx, -1);
         }
     }
+
+    flush_token_cb(generated_tokens, utf8_pending, pending_len, gen_start, true);
 
     const auto gen_end = std::chrono::steady_clock::now();
     const double total_s = std::chrono::duration<double>(gen_end - gen_start).count();
